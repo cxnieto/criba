@@ -4,18 +4,20 @@ Each line of the input is a question in JSON, and each line of the output its an
 """
 
 import base64
+import contextlib
 import hashlib
 import html
 import json
 import re
 import sys
+import tempfile
 import zipfile
 import zlib
 from array import array
 from datetime import datetime
 from pathlib import Path
 
-VERSION = 1
+VERSION = 3
 MB = 1 << 20
 MAX_TEXT = 3_000_000
 MAX_PART = 60 * MB
@@ -116,16 +118,16 @@ def _date(text: str) -> float:
         return 0.0
 
 
-def _pdf(path: Path):
+def _pdf(path: Path, key: str | None = None):
     import pypdfium2 as pdfium
 
     try:
-        return pdfium.PdfDocument(path)
+        return pdfium.PdfDocument(path, password=key)
     except pdfium.PdfiumError as e:
         raise (Locked if "password" in str(e).lower() else Damaged)(str(e)) from e
 
 
-def paragraphs(path: Path, ext: str) -> list[str]:
+def paragraphs(path: Path, ext: str, key: str | None = None) -> list[str]:
     """The text of a document, piece by piece."""
     if ext in PLAIN:
         raw = path.open("rb").read(MAX_TEXT * 2)
@@ -139,7 +141,7 @@ def paragraphs(path: Path, ext: str) -> list[str]:
             text = _plain(re.sub(r"(?is)<(script|style)\b.*?</\1>", "", text))
         found = text.splitlines()
     elif ext == ".pdf":
-        pdf = _pdf(path)
+        pdf = _pdf(path, key)
         found = []
         size = 0
         for page in pdf:
@@ -151,10 +153,29 @@ def paragraphs(path: Path, ext: str) -> list[str]:
             if size > MAX_TEXT:
                 break
         pdf.close()
+    elif ext in OLD_OFFICE:
+        found = _old(path, ext)
     else:
         with zipfile.ZipFile(path) as z:
             found = _office(z, ext)
     return [p for x in found if (p := " ".join(x.split()))]
+
+
+def _old(path: Path, ext: str) -> list[str]:
+    from criba import old
+
+    with path.open("rb") as f:
+        head = f.read(8)
+    if head[:4] == b"PK\3\4":
+        # A new document with the ending of an old one.
+        with zipfile.ZipFile(path) as z:
+            return _office(z, ext + "x")
+    if head != OLE:
+        raise ValueError("other format")
+    try:
+        return old.text(path, ext)
+    except old.ProtectedError as e:
+        raise Locked("password") from e
 
 
 def prints(text: list[str]) -> tuple[int, int, array]:
@@ -257,12 +278,12 @@ def _listing(z: zipfile.ZipFile) -> str:
     return hashlib.sha256(repr(sorted((i.filename.replace("\\", "/"), i.CRC, i.file_size) for i in z.infolist() if not i.is_dir())).encode()).hexdigest()
 
 
-def _document(path: Path, ext: str) -> dict:
-    text = paragraphs(path, ext)
+def _document(path: Path, ext: str, key: str | None = None) -> dict:
+    text = paragraphs(path, ext, key)
     count, level, runs = prints(text)
     out: dict = {"words": count, "level": level, "runs": base64.b64encode(zlib.compress(runs.tobytes())).decode() if count else "", "when": 0.0, "media": ""}
     if ext == ".pdf":
-        pdf = _pdf(path)
+        pdf = _pdf(path, key)
         about = pdf.get_metadata_dict(skip_empty=True)
         out["when"] = _date(about.get("ModDate", "") or about.get("CreationDate", ""))
         if count < 15 * len(pdf):
@@ -287,7 +308,7 @@ def _page(page) -> str:
     return base64.b64encode(image.tobytes()).decode()
 
 
-def study(path: Path, ext: str, see: bool) -> dict:
+def study(path: Path, ext: str, see: bool, key: str | None = None) -> dict:
     """What a file is and whether it opens."""
     size = path.stat().st_size
     with path.open("rb") as f:
@@ -333,17 +354,52 @@ def study(path: Path, ext: str, see: bool) -> dict:
     if ext == ".pdf" or ext in PLAIN:
         if size > (300 * MB if ext == ".pdf" else 30 * MB):
             return {"kind": "other", "why": "big"}
-        return {"kind": "document", **_document(path, ext)}
+        return {"kind": "document", **_document(path, ext, key)}
+    if ext in OLD_OFFICE:
+        return {"kind": "document", **_document(path, ext)} if size < 100 * MB else {"kind": "other", "why": "big"}
     if ext in SOUND:
         found = span(path, ext, size)
         return {"kind": "sound", "span": [found[0], sum(b - a for a, b in found[1])]} if found else {"kind": "other"}
-    return {"kind": "other", "why": "unknown"} if not known or ext in OLD_OFFICE else {"kind": "other"}
+    return {"kind": "other", "why": "unknown"} if not known else {"kind": "other"}
 
 
+def _unlock(path: Path, ext: str, keys: list[str]) -> dict:
+    """Tries the passwords that the person gave. The open copy lives only while it is read."""
+    import msoffcrypto
+
+    for key in keys:
+        with contextlib.suppress(Locked, Damaged, msoffcrypto.exceptions.FileFormatError, msoffcrypto.exceptions.DecryptionError, msoffcrypto.exceptions.InvalidKeyError, msoffcrypto.exceptions.ParseError):
+            if ext == ".pdf":
+                return study(path, ext, True, key)
+            if ext in ZIPPED - {".zip", ".epub"} or ext in OLD_OFFICE:
+                with path.open("rb") as f, tempfile.TemporaryDirectory(prefix="criba-") as folder:
+                    office = msoffcrypto.OfficeFile(f)
+                    office.load_key(password=key)
+                    with (Path(folder) / "open").open("wb") as out:
+                        office.decrypt(out)
+                    return study(Path(folder) / "open", ext, True)
+    raise Locked("password")
+
+
+def _written(path: Path, ext: str) -> dict:
+    """The text of a scan."""
+    from legible import Reader, read
+
+    global _eyes
+    _eyes = _eyes or Reader(threads=2)
+    found = read(path, _eyes, limit=60)
+    text = found.text.splitlines() if found.sure > 0.6 else []
+    count, level, runs = prints(text)
+    return {"words": count, "level": level, "runs": base64.b64encode(zlib.compress(runs.tobytes())).decode() if count else "", "text": text[:20_000]}
+
+
+_eyes = None
 PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 
 
 def answer(ask: dict) -> dict:
+    if "many" in ask:
+        return {"many": [answer(a) for a in ask["many"]]}
     path = Path(ask["path"])
     ext = ask.get("ext") or path.suffix.lower()
     try:
@@ -351,6 +407,18 @@ def answer(ask: dict) -> dict:
             return {"text": paragraphs(path, ext)[:20_000]}
         if ask["do"] == "essence":
             return {"essence": essence(path)}
+        if ask["do"] == "written":
+            return _written(path, ext)
+        if ask["do"] == "film":
+            from criba import film
+
+            return {"length": film.length(path)} if ask.get("quick") else {"film": film.look(path)}
+        if ask["do"] == "eyes":
+            from criba import eyes
+
+            return {"eyes": eyes.look(path)}
+        if ask["do"] == "unlock":
+            return {"state": "ok", **_unlock(path, ext, ask["keys"])}
         return {"state": "ok", **study(path, ext, ask.get("see", True))}
     except Damaged as e:
         return {"state": "damaged", "kind": "other", "why": str(e)[:80]}

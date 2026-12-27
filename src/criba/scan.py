@@ -1,25 +1,31 @@
 """Goes through every place, reads only what it needs and hands the result to the page."""
 
 import contextlib
+import hashlib
 import json
 import sqlite3
 import tempfile
 import threading
+import time
 import zlib
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 from pathlib import Path
 
-from criba import photos, rclone, reader, works
+from criba import film, photos, rclone, reader, works
 from criba.find import MIN_SIZE, Group, review
-from criba.hashes import of_stream, read, sample
+from criba.hashes import SPOKEN, of_stream, read, sample
 from criba.sources import Entry, Source, walk
-from criba.workers import Readers
+from criba.workers import Readers, hands
 
 # Next to a photo with the same name, these are part of it: its video, its edits or its negative.
 PART = {".mov", ".mp4", ".aae", ".xmp", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2"}
 FETCH = 100 << 20
+# Seconds. If the computer goes off, this is all the work that is done again.
+SAVE_EVERY = 3
+SMALL = 200_000
 
 
 class Memory:
@@ -27,6 +33,7 @@ class Memory:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.wrote = time.monotonic()
         self.new: list[tuple] = []
         self.fresh: list[tuple] = []
         self.db = sqlite3.connect(rclone.home() / "memory.db", check_same_thread=False)
@@ -40,7 +47,7 @@ class Memory:
     def put(self, path: str, e: Entry, hashes: dict[str, str]) -> None:
         with self.lock:
             self.new += [(path, e.size, e.mtime, k, v) for k, v in hashes.items()]
-            if len(self.new) > 5000:
+            if len(self.new) > 5000 or time.monotonic() - self.wrote > SAVE_EVERY:
                 self._write()
 
     def page(self, path: str, e: Entry) -> dict | None:
@@ -51,7 +58,7 @@ class Memory:
     def keep_page(self, path: str, e: Entry, value: dict) -> None:
         with self.lock:
             self.fresh.append((path, e.size, e.mtime, reader.VERSION, zlib.compress(json.dumps(value).encode())))
-            if len(self.fresh) > 500:
+            if len(self.fresh) > 500 or time.monotonic() - self.wrote > SAVE_EVERY:
                 self._write()
 
     def _write(self) -> None:
@@ -59,6 +66,7 @@ class Memory:
             self.db.executemany("insert or replace into prints values(?, ?, ?, ?, ?)", self.new)
             self.db.executemany("insert or replace into pages values(?, ?, ?, ?, ?)", self.fresh)
         self.new, self.fresh = [], []
+        self.wrote = time.monotonic()
 
     def close(self) -> None:
         with self.lock:
@@ -85,7 +93,14 @@ class Scan:
         self.done = 0
         self.total = 0
         self.stopped = threading.Event()
+        # The person does not want to wait: what is known so far is shown.
+        self.enough = threading.Event()
+        self.hands = hands(s.root for s in sources if s.local)
         self.error = ""
+        self.found = {"copies": 0, "size": 0}
+        # The closer look, which goes on while the results are already on the page.
+        self.extra: dict = {}
+        self.changing = threading.Lock()
 
     def readable(self, e: Entry) -> bool:
         return self.sources[e.source].local and (self.open_cloud or not e.cloud_only)
@@ -138,6 +153,8 @@ class Scan:
         places = [s for s in self.sources.values() if s.id not in self.errors]
         self.groups, self.info = review(places, entries, empty, self.main)
         usable = self.info.pop("usable")
+        same = [g for g in self.groups if g.kind in ("twins", "folders")]
+        self.found = {"copies": len(same), "size": sum(g.size for g in same)}
         self._open(usable)
         if self.stopped.is_set():
             return
@@ -171,19 +188,20 @@ class Scan:
             todo += here
         memory = Memory()
         self.step, self.done, self.total = "read", 0, sum(e.size for e in todo)
+        kinds = {"sha256"}.union(*(SPOKEN.get(s.service, ()) for s in self.sources.values() if not s.local))
 
         def one(e: Entry) -> None:
             if self.stopped.is_set():
                 return
             path = self.sources[e.source].file(e.path)
             e.hashes = memory.get(str(path), e)
-            if not e.hashes:
+            if not kinds <= e.hashes.keys():
                 with contextlib.suppress(OSError):
-                    e.hashes = of_stream(read(path))
+                    e.hashes = of_stream(read(path), kinds)
                     memory.put(str(path), e, e.hashes)
             self.done += e.size
 
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(self.hands) as pool:
             list(pool.map(one, sorted(todo, key=lambda e: (e.source, e.path))))
         memory.close()
 
@@ -201,30 +219,44 @@ class Scan:
         todo = [e for i in usable if i not in gone and (e := self.entries[i]).size]
         ours = [e for e in todo if self.reachable(e)]
         self.step, self.done, self.total = "open", 0, len(ours)
-        memory, readers = Memory(), Readers()
+        memory, readers = Memory(), Readers(self.hands)
 
-        def one(e: Entry) -> None:
-            if self.stopped.is_set():
+        def some(batch: list[Entry]) -> None:
+            if self.stopped.is_set() or self.enough.is_set():
                 return
-            source = self.sources[e.source]
-            see = self.see_photos and e.size >= 8 * MIN_SIZE and "/." not in f"/{e.path}"
-            key = str(source.file(e.path)) if source.local else f"{source.root}:{e.path}"
-            found = memory.page(key, e)
-            if not found or see and found["kind"] == "picture" and "look" not in found:
-                found = self._ask(readers, e, do="study", see=see)
+            asks: list[tuple[Entry, str, bool]] = []
+            for e in batch:
+                source = self.sources[e.source]
+                see = self.see_photos and e.size >= 8 * MIN_SIZE and "/." not in f"/{e.path}"
+                key = str(source.file(e.path)) if source.local else f"{source.root}:{e.path}"
+                found = memory.page(key, e)
+                if not found or see and found["kind"] == "picture" and "look" not in found:
+                    asks.append((e, key, see))
+                    continue
+                self.seen[e.id] = found
+                self.done += 1
+            if len(asks) > 1:
+                answers = readers.many([{"path": str(self.sources[e.source].file(e.path)), "ext": e.ext, "do": "study", "see": see} for e, _, see in asks])
+            else:
+                answers = [self._ask(readers, e, do="study", see=see) for e, _, see in asks]
+            for (e, key, _), found in zip(asks, answers, strict=True):
                 if found.get("why") not in ("slow", "crash", "FileNotFoundError", "PermissionError", "OSError", "cloud"):
                     memory.keep_page(key, e, found)
-            self.seen[e.id] = found
-            self.done += 1
+                self.seen[e.id] = found
+                self.done += 1
 
+        small = [e for e in ours if e.size < SMALL and e.ext not in reader.PICTURES and self.sources[e.source].local]
+        batches = [small[i : i + 24] for i in range(0, len(small), 24)]
+        batches += [[e] for e in ours if e.size >= SMALL or e.ext in reader.PICTURES or not self.sources[e.source].local]
         try:
             with ThreadPoolExecutor(readers.count) as pool:
-                list(pool.map(one, ours))
+                list(pool.map(some, batches))
             if self.stopped.is_set():
                 return
             self.step, self.done, self.total = "think", 0, 0
             self._damaged(twins)
             self._inside(readers)
+            self.info["left"] = len(ours) - len(self.seen)
             for e in todo:
                 self.seen.setdefault(e.id, {"state": "far", "kind": "other"})
             self.groups += works.group(self.entries, self.seen)
@@ -322,3 +354,141 @@ class Scan:
             e = self.entries[i]
             if i not in together and one_look.sharp < photos.BLURRY and one_look.pixels > 500_000 and e.ext not in (".png", ".webp"):
                 self.groups.append(Group("blurry", [i], sure=False, title=e.name, size=e.size))
+
+    # The closer look
+
+    @staticmethod
+    def key(g: Group, entries: dict[int, Entry]) -> str:
+        """The same for the same files, review after review."""
+        names = sorted(f"{entries[i].source}/{entries[i].path}" for i in g.entries) or sorted(f"{a}/{b}" for a, b in g.folders)
+        return hashlib.sha256(json.dumps([g.kind, names]).encode()).hexdigest()[:24]
+
+    def later(self) -> dict[str, list[int]]:
+        """What takes long to look at and has not been looked at yet."""
+        here = {i: x for i, x in self.seen.items() if i in self.entries and self.readable(self.entries[i])}
+        bursts = {i for g in self.groups if g.kind == "photos" and any(n[0] == "burst" for n in g.notes.values()) for i in g.entries}
+        ask: dict[str, tuple[str, Callable[[int, dict], bool]]] = {
+            "scans": ("legible", lambda i, x: bool(x.get("scan")) and "text" not in x),
+            "films": ("av", lambda i, x: self.entries[i].ext in film.KINDS and "film" not in x and x["state"] != "damaged"),
+            "eyes": ("onnxruntime", lambda i, x: i in bursts and "eyes" not in x),
+            "locked": ("msoffcrypto", lambda i, x: x["state"] == "locked" and self.entries[i].ext != ".zip"),
+        }
+        out = {k: [i for i, x in here.items() if fits(i, x)] for k, (needs, fits) in ask.items() if find_spec(needs)}
+        return {k: v for k, v in out.items() if len(v) > (k == "films")}
+
+    def deeper(self, keys: list[str]) -> None:
+        """Reads the scans and looks at the videos and the eyes, or opens what has one of these passwords."""
+        todo = self.later()
+        jobs = [(k, i) for k in (("locked",) if keys else ("eyes", "films", "scans")) for i in todo.get(k, ())]
+        self.extra = {"step": keys and "locked" or "", "done": 0, "total": len(jobs), "read": 0, "opened": 0}
+        memory, readers = Memory(), Readers(max(1, min(4, self.hands // 2)))
+        lengths: dict[int, float] = {}
+
+        def one(job: tuple[str, int]) -> None:
+            kind, i = job
+            if self.stopped.is_set() or i not in self.entries:
+                return
+            e = self.entries[i]
+            self.extra["step"] = kind
+            if kind == "locked":
+                found = self._ask(readers, e, do="unlock", keys=keys)
+                if found["state"] == "ok":
+                    # What was behind a password is not written on the disk, not even its fingerprints.
+                    self.seen[i] = found
+                    self.extra["opened"] += 1
+            else:
+                key = f"{self.sources[e.source].file(e.path)}|{kind}"
+                found = memory.page(key, e)
+                if not found:
+                    found = self._ask(readers, e, do={"scans": "written", "films": "film", "eyes": "eyes"}[kind], timeout=900 if kind == "scans" else 120)
+                    if "state" not in found:
+                        # The words themselves are never written on the disk, only the numbers made from them.
+                        memory.keep_page(key, e, {k: v for k, v in found.items() if k != "text"})
+                name = {"scans": "text", "films": "film", "eyes": "eyes"}[kind]
+                self.seen[i] = {**self.seen[i], name: [], **{k: v for k, v in found.items() if k not in ("state", "kind", "why")}}
+                self.extra["read"] += bool(found.get("words"))
+            self.extra["done"] += 1
+
+        try:
+            if films := [i for k, i in jobs if k == "films"]:
+                # Two videos that last differently are not the same one, and knowing how long they last is quick.
+                self.extra["step"] = "films"
+                with ThreadPoolExecutor(readers.count) as pool:
+                    lengths = dict(zip(films, pool.map(lambda i: self._ask(readers, self.entries[i], do="film", quick=True).get("length") or 0, films), strict=True))
+                order = sorted((n, i) for i, n in lengths.items() if n >= 1)
+                pairs = {i for (a, x), (b, y) in zip(order, order[1:], strict=False) if film.near(a, b) for i in (x, y)}
+                for i in films:
+                    if i not in pairs:
+                        self.seen[i] = {**self.seen[i], "film": {}}
+                jobs = [(k, i) for k, i in jobs if k != "films" or i in pairs]
+                self.extra["total"] = len(jobs)
+            with ThreadPoolExecutor(readers.count) as pool:
+                list(pool.map(one, jobs))
+        finally:
+            readers.close()
+            memory.close()
+        if self.stopped.is_set():
+            self.stopped.clear()
+        with self.changing:
+            self._again()
+        self.extra = {**self.extra, "end": True}
+
+    def _again(self) -> None:
+        """Groups with what is known now. What was already on the page keeps its number."""
+        here = {i: x for i, x in self.seen.items() if i in self.entries}
+        apart = {i for g in self.groups if g.kind in ("twins", "folders") for i in g.entries[1:]} | {i for g in self.groups for some in g.sets[1:] for i in some}
+        new = works.group(self.entries, {i: x for i, x in here.items() if i not in apart})
+        new += self._films({i: x["film"] for i, x in here.items() if x.get("film") and i not in apart})
+        old = {self.key(g, self.entries): g for g in self.groups if g.kind in ("versions", "films")}
+        rest = [g for g in self.groups if g.kind not in ("versions", "films")]
+        last = max((g.id for g in self.groups), default=-1)
+        for g in new:
+            before = old.get(self.key(g, self.entries))
+            if before:
+                g.id = before.id
+            elif self.skip(g):
+                continue
+            else:
+                last += 1
+                g.id = last
+            rest.append(g)
+        for g in rest:
+            if g.kind == "photos":
+                self._eyes(g)
+        self.groups = rest
+
+    def _films(self, looks: dict[int, dict]) -> list[Group]:
+        left = sorted((i for i, x in looks.items() if film.moves(x)), key=lambda i: (-looks[i]["pixels"], -self.entries[i].size))
+        out = []
+        # The ones with the same bytes of video are already in "same inside".
+        inside = {i for g in self.groups if g.kind == "inside" for i in g.entries if i != g.keep}
+        left = [i for i in left if i not in inside]
+        while left:
+            keep = left.pop(0)
+            same = [i for i in left if film.same(looks[i], looks[keep])]
+            if same:
+                left = [i for i in left if i not in same]
+                notes = {i: ["smaller_film", max(1, round(100 * looks[i]["pixels"] / looks[keep]["pixels"]))] if looks[i]["pixels"] < 0.98 * looks[keep]["pixels"] else ["same_film"] for i in same}
+                out.append(Group("films", [keep, *same], keep=keep, sure=False, title=self.entries[keep].name, size=sum(self.entries[i].size for i in same), why="quality", notes=notes, careful=same))
+        return out
+
+    def _eyes(self, g: Group) -> None:
+        """In a burst, the shot where everybody has their eyes open is the one to keep."""
+        look = {i: self.seen[i]["eyes"] for i in g.entries if self.seen.get(i, {}).get("eyes")}
+        shut = {i: n for i, x in look.items() if (n := self._shut(i, look))}
+        if not shut:
+            return
+        if g.keep in shut and (better := [i for i in g.entries if i in look and i not in shut and g.notes.get(i, [""])[0] == "burst"]):
+            old, g.keep = g.keep, better[0]
+            g.entries = [better[0], *(i for i in g.entries if i != better[0])]
+            g.notes.pop(better[0], None)
+            g.careful = [i for i in g.careful if i != better[0]] + [old]
+            g.why, g.size = "eyes", sum(self.entries[i].size for i in g.entries[1:])
+        for i, n in shut.items():
+            g.notes[i] = ["eyes", n]
+
+    @staticmethod
+    def _shut(i: int, look: dict[int, list]) -> int:
+        from criba.eyes import closed
+
+        return closed(look[i], [x for j, x in look.items() if j != i])

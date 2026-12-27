@@ -22,6 +22,7 @@ class Page:
     words: int
     when: float
     media: str
+    scan: bool = False
 
 
 def pages(entries: dict[int, Entry], seen: dict[int, dict]) -> list[Page]:
@@ -32,7 +33,7 @@ def pages(entries: dict[int, Entry], seen: dict[int, dict]) -> list[Page]:
             runs.frombytes(zlib.decompress(base64.b64decode(x["runs"])))
             if len(runs) >= ENOUGH:
                 e = entries[i]
-                out.append(Page(e, frozenset(runs), x["level"], x["words"], x["when"] or e.mtime, x["media"]))
+                out.append(Page(e, frozenset(runs), x["level"], x["words"], x["when"] or e.mtime, x["media"], "text" in x))
     return out
 
 
@@ -88,6 +89,9 @@ def _near(all_pages: list[Page]) -> dict[int, set[int]]:
 def note(other: Page, kept: Page) -> tuple[list, bool]:
     """What the page says about a copy, and whether a person has to look at it before it goes."""
     x, y = _level(other, kept)
+    if other.scan and not kept.scan:
+        # The paper can have a signature or a stamp that the document does not.
+        return ["paper", max(1, round(100 * len(x & y) / max(1, len(x))))], True
     extra = len(x - y)
     pictures = bool(other.media) and other.media != kept.media
     if extra:
@@ -102,7 +106,7 @@ def note(other: Page, kept: Page) -> tuple[list, bool]:
 
 
 def group(entries: dict[int, Entry], seen: dict[int, dict]) -> list[Group]:
-    all_pages = sorted(pages(entries, seen), key=lambda p: (-p.when, p.entry.path))
+    all_pages = sorted(pages(entries, seen), key=lambda p: (p.scan, -p.when, p.entry.path))
     near = _near(all_pages)
     taken: set[int] = set()
     out: list[Group] = []
@@ -132,7 +136,7 @@ def _scans(entries: dict[int, Entry], seen: dict[int, dict], done: set[int]) -> 
     """Scanned PDFs have no text, so their pages are compared by how they look."""
     by_pages: dict[int, list[int]] = defaultdict(list)
     for i, x in seen.items():
-        if x.get("scan") and i not in done:
+        if x.get("scan") and i not in done and not x.get("words", 0) >= 20:
             by_pages[x["pages"]].append(i)
     out = []
     for some in by_pages.values():

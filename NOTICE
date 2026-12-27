@@ -1,0 +1,7 @@
+src/criba/models/face.onnx is YuNet 2023mar, by Shiqi Yu, under the MIT License.
+https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+
+src/criba/models/mesh.onnx is the face landmark model of MediaPipe, by The MediaPipe Authors, under the Apache License 2.0.
+It was converted from TensorFlow Lite to ONNX with tf2onnx, without other changes.
+https://github.com/google-ai-edge/mediapipe
+https://www.apache.org/licenses/LICENSE-2.0

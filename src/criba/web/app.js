@@ -4,8 +4,8 @@ const $ = s => document.querySelector(s)
 const main = $('#main'), bar = $('#bar'), dialog = $('#dialog')
 const names = { drive: 'Google Drive', onedrive: 'OneDrive', dropbox: 'Dropbox', box: 'Box', icloud: 'iCloud' }
 const bins = { drive: 'https://drive.google.com/drive/trash', onedrive: 'https://onedrive.live.com/', dropbox: 'https://www.dropbox.com/deleted_files' }
-const pairs = new Set(['twins', 'folders', 'photos', 'versions', 'inside'])
-const order = ['folders', 'twins', 'inside', 'versions', 'photos', 'damaged', 'made', 'unpacked', 'installer', 'temp', 'zero', 'empty', 'blurry', 'shots', 'big', 'project']
+const pairs = new Set(['twins', 'folders', 'photos', 'versions', 'inside', 'films'])
+const order = ['folders', 'twins', 'inside', 'versions', 'films', 'photos', 'damaged', 'made', 'unpacked', 'installer', 'temp', 'zero', 'empty', 'blurry', 'shots', 'big', 'project']
 
 /** Builds elements. Text always goes in as text, never as HTML: file names can hold anything. */
 function el(tag, props = {}, ...kids) {
@@ -31,7 +31,7 @@ async function api(name, body = {}) {
 const say = (text, bad) => { const p = $('#live'); p.textContent = text; p.className = `show ${bad ? 'bad' : ''}`; clearTimeout(say.timer); say.timer = setTimeout(() => { p.className = '' }, 6000) }
 const act = f => async e => { e?.preventDefault?.(); try { await f(e) } catch (x) { say(x.message, true) } }
 
-let state, result, marks = new Set(), folders = new Set(), open = '', limit = 40, timer
+let state, result = undefined, marks = new Set(), folders = new Set(), open = '', limit = 40, timer
 
 // The sieve: every dot is a piece of what you keep. What you mark falls through.
 function sieve(canvas) {
@@ -99,7 +99,8 @@ function home() {
   const canvas = el('canvas', { 'aria-hidden': 'true' })
   main.replaceChildren(
     el('section', { class: 'intro' }, el('h1', {}, t.title), el('p', {}, t.lead), canvas),
-    el('section', { class: 'setup' },
+    state.unfinished && el('section', { class: 'resume' }, el('p', {}, el('b', {}, t.halfway), ' ', t.halfwayNote), el('button', { class: 'main', type: 'button', onclick: act(async () => { await api('start', { resume: true }); await refresh() }) }, t.resume)) || '',
+    el('div', { class: 'setup' }, el('section', {},
       el('h2', {}, t.places),
       !state.sources.length && el('p', { class: 'soft' }, t.noPlaces),
       el('ul', { class: 'places' }, state.sources.map(s => el('li', {}, el('span', { class: `tag ${s.service}` }, names[s.service] ?? t.folder.split(' ').at(-1)), el('span', { class: 'who' }, el('b', {}, s.name, s.look_only && el('small', {}, ` (${t.readOnly})`)), el('small', {}, s.missing ? t.missing : s.kind === 'account' ? t.account : s.root)), s.id === state.main ? el('span', { class: 'is-main' }, t.main) : el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('set_main', { id: s.id }); await refresh() }) }, t.makeMain), el('button', { class: 'link', type: 'button', 'aria-label': `${s.look_only ? t.lookOnlyOff : t.lookOnly}: ${s.name}`, onclick: act(async () => { await api('look_only', { id: s.id, on: !s.look_only }); await refresh() }) }, s.look_only ? t.lookOnlyOff : t.lookOnly), s.kind === 'account' && el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('reconnect', { id: s.id }); await refresh() }) }, t.reconnect), el('button', { class: 'link', type: 'button', 'aria-label': `${t.remove}: ${s.name}`, onclick: act(async () => { await api('drop', { id: s.id }); await refresh() }) }, t.remove)))),
@@ -109,9 +110,9 @@ function home() {
       el('h3', {}, t.folder),
       el('form', { class: 'path', onsubmit: act(async () => { await api('add_folder', { path: path.value }); await refresh() }) }, path, el('button', { class: 'plain' }, t.add)),
       el('h3', {}, t.accounts), el('p', { class: 'soft' }, t.accountsHint),
-      el('div', { class: 'chips' }, el('button', { type: 'button', class: 'chip', onclick: () => askName('onedrive') }, 'OneDrive'), el('button', { type: 'button', class: 'chip', onclick: chooseClient }, 'Google Drive'), el('button', { type: 'button', class: 'chip', onclick: () => askName('dropbox') }, 'Dropbox')),
-      el('div', { class: 'options' }, el('label', {}, see, t.photos), el('label', {}, cloud, el('span', {}, t.cloud, el('small', {}, t.cloudHint)))),
-      el('button', { class: 'main big', type: 'button', disabled: !state.sources.some(s => !s.missing), onclick: act(async () => { await api('start', { photos: see.checked, open_cloud: cloud.checked }); await refresh() }) }, t.go), el('p', { class: 'below' }, el('button', { class: 'link', type: 'button', onclick: act(history) }, t.history), el('button', { class: 'link', type: 'button', onclick: act(report) }, t.report), state.quiet > 0 && el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('unhush'); await refresh() }) }, t.hidden(state.quiet)), el('a', { href: 'https://github.com/cxnieto/criba/releases', target: '_blank', rel: 'noreferrer' }, `Criba ${state.version}`))))
+      el('div', { class: 'chips' }, el('button', { type: 'button', class: 'chip', onclick: () => askName('onedrive') }, 'OneDrive'), el('button', { type: 'button', class: 'chip', onclick: chooseClient }, 'Google Drive'), el('button', { type: 'button', class: 'chip', onclick: () => askName('dropbox') }, 'Dropbox'))),
+      el('aside', {}, el('h2', {}, t.how), el('div', { class: 'options' }, el('label', {}, see, t.photos), el('label', {}, cloud, el('span', {}, t.cloud, el('small', {}, t.cloudHint)))),
+      el('button', { class: 'main big', type: 'button', disabled: !state.sources.some(s => !s.missing), onclick: act(async () => { await api('start', { photos: see.checked, open_cloud: cloud.checked }); await refresh() }) }, t.go), el('p', { class: 'below' }, el('button', { class: 'link', type: 'button', onclick: act(history) }, t.history), el('button', { class: 'link', type: 'button', onclick: act(report) }, t.report), state.quiet > 0 && el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('unhush'); await refresh() }) }, t.hidden(state.quiet)), el('a', { href: 'https://github.com/cxnieto/criba/releases', target: '_blank', rel: 'noreferrer' }, `Criba ${state.version}`)))))
   sieve(canvas).set(0.12, 0.2)
   clearTimeout(timer)
   if (w.kind === 'connect' && !w.error) timer = setTimeout(async () => { const before = JSON.stringify(state); state = await api('state').catch(() => state); if (JSON.stringify(state) !== before) home(); else timer = setTimeout(refresh, 1500) }, 1500)
@@ -125,14 +126,19 @@ function looking() {
   const s = state.scan
   if (!$('.looking')) {
     const canvas = el('canvas', { 'aria-hidden': 'true' })
-    main.replaceChildren(el('section', { class: 'looking' }, canvas, el('h1', {}), el('progress', { max: 1 }), el('p', {}), el('button', { class: 'plain', type: 'button', onclick: act(() => api('stop')) }, t.stop)))
+    main.replaceChildren(el('section', { class: 'looking' }, canvas, el('h1', {}), el('progress', { max: 1, 'aria-label': t.progress }), el('p', {}), el('p', { class: 'sofar' }), el('div', { class: 'pair' }, el('button', { class: 'plain enough', type: 'button', hidden: true, onclick: act(() => api('enough')) }, t.enough), el('button', { class: 'link', type: 'button', onclick: act(() => api('stop')) }, t.stop))))
     net = sieve(canvas)
   }
   $('.looking h1').textContent = t.steps[s.step] ?? ''
+  if (looking.step !== s.step) { looking.step = s.step; looking.since = performance.now(); looking.from = s.done }
   const p = $('.looking progress')
   if (s.total) p.value = s.done / s.total
   else p.removeAttribute('value')
   $('.looking p').textContent = s.step === 'read' ? `${size(s.done)} ${t.of} ${size(s.total)}` : s.done ? `${t.files(s.done)}${s.total ? ` ${t.of} ${s.total.toLocaleString(lang)}` : ''}` : ''
+  const share = s.total ? s.done / s.total : 0, spent = (performance.now() - looking.since) / 1000
+  if (spent > 4 && share > 0.04 && share < 1) $('.looking p').textContent += ` · ${t.remaining(spent * (s.total - s.done) / Math.max(1, s.done - looking.from))}`
+  $('.sofar').replaceChildren(...(s.found?.copies ? [t.sofar(s.found.copies), ' ', el('b', {}, size(s.found.size))] : []))
+  $('.enough').hidden = s.step !== 'open'
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) net.wave()
   clearTimeout(timer)
   timer = setTimeout(refresh, 400)
@@ -173,16 +179,47 @@ function results(reload) {
   const all = Object.values(result.sizes).reduce((a, s) => a + s.size, 0), files = Object.values(result.sizes).reduce((a, s) => a + s.files, 0)
   const save = kinds.reduce((a, x) => a + x.list.reduce((b, g) => b + could(g), 0), 0)
   const canvas = el('canvas', { 'aria-hidden': 'true' })
-  const notes = [...Object.entries(result.errors).map(([id, e]) => t.failed(place(id)?.name, t.errors[e] ?? e)), ...(result.info.mirrors ?? []).map(([a, b]) => t.mirror(place(a).name, place(b).name)), ...Object.entries(result.about).filter(([, a]) => a.trashed > 50e6).map(([id, a]) => t.trashFull(place(id).name, size(a.trashed))), result.info.projects > 0 && t.projects(result.info.projects), result.info.opened?.far > 0 && t.far(result.info.opened.far), result.info.closed > 0 && t.closedFolders(result.info.closed)].filter(Boolean)
+  const notes = [...Object.entries(result.errors).map(([id, e]) => t.failed(place(id)?.name, t.errors[e] ?? e)), ...(result.info.mirrors ?? []).map(([a, b]) => t.mirror(place(a).name, place(b).name)), ...Object.entries(result.about).filter(([, a]) => a.trashed > 50e6).map(([id, a]) => t.trashFull(place(id).name, size(a.trashed))), result.info.projects > 0 && t.projects(result.info.projects), result.info.opened?.far > 0 && t.far(result.info.opened.far), result.info.closed > 0 && t.closedFolders(result.info.closed), result.info.left > 0 && t.unopened(result.info.left)].filter(Boolean)
   main.replaceChildren(
-    el('section', { class: 'summary' }, el('div', {}, el('h1', {}, save ? el('span', {}, el('b', {}, size(save)), ` ${t.recover}`) : kinds.length ? t.almost : t.clean), el('p', {}, `${t.looked} ${t.files(files)}, ${size(all)}. ${result.info.opened ? t.opened(result.info.opened) : ''}`), el('p', {}, el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('start', { photos: true }); await refresh() }) }, t.again), ' ', el('button', { class: 'link', type: 'button', onclick: () => { result = null; home() } }, t.back))), canvas),
-    notes.length > 0 && el('ul', { class: 'notes' }, notes.map(n => el('li', {}, n))) || '',
+    el('section', { class: 'summary' }, el('div', {}, el('h1', {}, save ? el('span', {}, el('b', {}, size(save)), ` ${t.recover}`) : kinds.length ? t.almost : t.clean), el('p', {}, `${t.looked} ${t.files(files)}, ${size(all)}. ${result.info.opened ? t.opened(result.info.opened) : ''}`), el('p', {}, el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('start', { photos: true }); await refresh() }) }, result.info.left > 0 ? t.keepOpening : t.again), ' ', el('button', { class: 'link', type: 'button', onclick: () => { result = null; home() } }, t.back))), canvas),
+    el('div', { id: 'deeper' }), notes.length > 0 && el('ul', { class: 'notes' }, notes.map(n => el('li', {}, n))) || '',
     el('div', { class: 'found' }, el('nav', {}, kinds.map(({ k, list }) => el('button', { type: 'button', 'data-kind': k, 'aria-current': k === open ? 'true' : undefined, onclick: () => { open = k; limit = 40; results(); $('.list h2').scrollIntoView({ block: 'nearest' }) } }, el('span', {}, t.kinds[k][0]), el('b', {}, k === 'empty' ? String(list.length) : size(list.reduce((a, g) => a + g.size, 0)))))),
       open && el('section', { class: `list ${open}` }, list(kinds.find(x => x.k === open).list))))
   net = sieve(canvas)
   net.all = all
   net.save = save
+  deeper()
   paint()
+}
+
+/** What takes longer is offered apart, and goes on while the results are already here. */
+function deeper() {
+  const spot = $('#deeper'), x = state.scan?.extra ?? {}, left = Object.entries(result.later ?? {})
+  if (!spot) return
+  clearTimeout(timer)
+  if (x.step !== undefined && !x.end) {
+    if (!$('#deeper progress')) spot.replaceChildren(el('section', { class: 'deeper' }, el('div', {}, el('h2', {}), el('p', {})), el('progress', { max: 1, 'aria-label': t.progress }), el('button', { class: 'link', type: 'button', onclick: act(() => api('stop')) }, t.stop)))
+    $('#deeper h2').textContent = t.deeperSteps[x.step] ?? t.deeper
+    $('#deeper p').textContent = x.total ? `${x.done.toLocaleString(lang)} ${t.of} ${x.total.toLocaleString(lang)}. ${t.meanwhile}` : t.meanwhile
+    $('#deeper progress').value = x.total ? x.done / x.total : 0
+    timer = setTimeout(async () => {
+      try { state = await api('state') } catch (e) { return say(e.message, true) }
+      if (state.scan?.extra?.end) {
+        const before = result.groups.length, x = state.scan.extra
+        result = await api('result')
+        const y = scrollY
+        results(); scrollTo(0, y)
+        return say(x.error ? t.error : x.step === 'locked' ? t.unlocked(x.opened) : t.deeperDone(Math.max(0, result.groups.length - before)), x.error)
+      }
+      if (result) deeper()
+    }, 600)
+    return
+  }
+  const slow = left.filter(([k]) => k !== 'locked'), locked = result.later?.locked
+  if (!left.length) return spot.replaceChildren()
+  const word = el('input', { type: 'password', required: true, autocomplete: 'off', placeholder: t.password, 'aria-label': t.password })
+  spot.replaceChildren(el('section', { class: 'deeper' }, slow.length > 0 && el('div', { class: 'offer' }, el('div', {}, el('h2', {}, t.deeper), el('ul', {}, slow.map(([k, n]) => el('li', {}, t.laters[k](n))))), el('button', { class: 'dark', type: 'button', onclick: act(async () => { await api('deeper'); state = await api('state'); deeper() }) }, t.lookDeeper)),
+    locked > 0 && el('form', { class: 'offer', onsubmit: act(async () => { await api('deeper', { keys: [word.value] }); state = await api('state'); deeper() }) }, el('div', {}, el('h3', {}, t.laters.locked(locked)), el('small', {}, t.passwordNote)), el('span', { class: 'path' }, word, el('button', { class: 'plain' }, t.unlock)))))
 }
 
 function list(groups) {
@@ -190,7 +227,7 @@ function list(groups) {
   const shown = groups.slice(0, limit)
   return [
     el('h2', {}, title), el('p', { class: 'soft' }, note),
-    open !== 'project' && el('p', { class: 'marking' }, el('button', { class: 'plain', type: 'button', onclick: () => markKind(open, true) }, ['versions', 'photos', 'inside', 'damaged'].includes(open) ? t.markSafe : pairs.has(open) ? t.markAll : t.markThese), el('button', { class: 'link', type: 'button', onclick: () => markKind(open, false) }, t.unmark), careful(groups) > 0 && el('small', {}, t.look(careful(groups)))),
+    open !== 'project' && el('p', { class: 'marking' }, groups.some(g => g.careful.length < g.entries.length - 1 || !pairs.has(open)) && el('button', { class: 'plain', type: 'button', onclick: () => markKind(open, true) }, ['versions', 'photos', 'inside', 'damaged', 'films'].includes(open) ? t.markSafe : pairs.has(open) ? t.markAll : t.markThese), el('button', { class: 'link', type: 'button', onclick: () => markKind(open, false) }, t.unmark), careful(groups) > 0 && el('small', {}, t.look(careful(groups)))),
     el('ul', { class: 'groups' }, shown.map(group)),
     groups.length > limit && el('button', { class: 'plain', type: 'button', onclick: () => { limit += 80; const y = scrollY; results(); scrollTo(0, y) } }, t.more(groups.length - limit))
   ]
@@ -226,9 +263,11 @@ function large(g, i) {
   if (!dialog.open) dialog.showModal()
 }
 async function compare(a, b) {
-  const { only } = await api('compare', { ids: [a, b] })
+  const { only, changed } = await api('compare', { ids: [a, b] })
   dialog.className = 'wide'
-  show(t.compare, only[0].length + only[1].length === 0 ? el('p', {}, t.sameWords) : el('div', { class: 'two' }, [a, b].map((i, k) => el('section', {}, el('h3', {}, t.onlyHere(file(i).path.split('/').at(-1))), only[k].length ? el('ul', {}, only[k].map(x => el('li', {}, x))) : el('p', { class: 'soft' }, t.nothingOnly)))))
+  show(t.compare, only[0].length + only[1].length + changed.length === 0 ? el('p', {}, t.sameWords) : '',
+    changed.length > 0 && el('section', { class: 'changed' }, el('h3', {}, t.changed(changed.length)), el('p', { class: 'legend' }, el('del', {}, file(a).path.split('/').at(-1)), ' ', el('ins', {}, file(b).path.split('/').at(-1))), el('ul', {}, changed.map(c => el('li', {}, c.facts.map(f => el('span', { class: 'fact' }, t.facts[f])), c.parts.map(([who, words]) => [el(['span', 'del', 'ins'][who], {}, words), ' ']))))),
+    only[0].length + only[1].length > 0 && el('div', { class: 'two' }, [a, b].map((i, k) => el('section', {}, el('h3', {}, t.onlyHere(file(i).path.split('/').at(-1))), only[k].length ? el('ul', {}, only[k].map(x => el('li', {}, x))) : el('p', { class: 'soft' }, t.nothingOnly)))))
 }
 
 const back = async items => { const x = await api('restore', { items }); result = null; return x }
@@ -275,13 +314,14 @@ async function taking() {
   }
   result = await api('result')
   results(true)
-  show(t.done(size(w.size)), el('p', {}, t.doneNote), w.clouds.filter(c => bins[c]).length > 0 && el('p', {}, w.clouds.filter(c => bins[c]).map((c, i) => [i ? ', ' : `${t.emptied} `, el('a', { href: bins[c], target: '_blank', rel: 'noreferrer' }, names[c])])), w.kept.length > 0 && el('p', {}, t.left), w.kept.length > 0 && el('ul', { class: 'left' }, w.kept.slice(0, 200).map(k => el('li', {}, k.path, el('small', {}, t.reasons[k.why] ?? k.why)))), w.files > 0 && el('button', { class: 'plain', type: 'button', onclick: act(async () => { const { files } = await api('history'); const x = await back(files.filter(f => f.local && !f.back).slice(0, w.files).map(f => f.n)); await api('start', { photos: true }); await refresh(); show(t.undone(x.done), x.failed.length > 0 && el('p', {}, t.undoFail), x.failed.length > 0 && el('ul', { class: 'left' }, x.failed.map(([p, why]) => el('li', {}, p, el('small', {}, t.errors[why] ?? why))))) }) }, t.undoAll), el('button', { class: 'main', type: 'button', onclick: () => dialog.close() }, t.ok))
+  show(t.done(size(w.size)), el('p', {}, t.doneNote), w.clouds.filter(c => bins[c]).length > 0 && el('p', {}, w.clouds.filter(c => bins[c]).map((c, i) => [i ? ', ' : `${t.emptied} `, el('a', { href: bins[c], target: '_blank', rel: 'noreferrer' }, names[c])])), w.kept.length > 0 && el('p', {}, t.left), w.kept.length > 0 && el('ul', { class: 'left' }, w.kept.slice(0, 200).map(k => el('li', {}, k.path, el('small', {}, t.reasons[k.why] ?? k.why)))), el('div', { class: 'pair' }, w.files > 0 && el('button', { class: 'plain', type: 'button', onclick: act(async () => { const { files } = await api('history'); const x = await back(files.filter(f => f.local && !f.back).slice(0, w.files).map(f => f.n)); await api('start', { photos: true }); await refresh(); show(t.undone(x.done), x.failed.length > 0 && el('p', {}, t.undoFail), x.failed.length > 0 && el('ul', { class: 'left' }, x.failed.map(([p, why]) => el('li', {}, p, el('small', {}, t.errors[why] ?? why))))) }) }, t.undoAll), el('button', { class: 'main', type: 'button', onclick: () => dialog.close() }, t.ok)))
+  $('.close').remove()
 }
 
 async function refresh() {
   try { state = await api('state') } catch (e) { return say(e.message, true) }
   const step = state.scan?.step
-  if (['list', 'read', 'open', 'think'].includes(step)) { result = null; return looking() }
+  if (['list', 'read', 'open', 'think'].includes(step)) { if (result !== null) $('#live').className = ''; result = null; return looking() }
   if (step === 'ready') { const first = !result; result ??= await api('result'); return results(first) }
   if (step === 'stopped') say(t.stopped)
   if (step === 'failed') say(`${t.error}: ${state.scan.error}`, true)

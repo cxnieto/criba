@@ -67,18 +67,23 @@ class DropboxHash:
         return self.whole.hexdigest()
 
 
-def of_stream(parts: Iterable[bytes]) -> dict[str, str]:
-    kinds = {
-        "md5": hashlib.md5(usedforsecurity=False),
-        "sha1": hashlib.sha1(usedforsecurity=False),
-        "sha256": hashlib.sha256(),
-        "quickxor": QuickXor(),
-        "dropbox": DropboxHash(),
-    }
+KINDS = {
+    "md5": lambda: hashlib.md5(usedforsecurity=False),
+    "sha1": lambda: hashlib.sha1(usedforsecurity=False),
+    "sha256": hashlib.sha256,
+    "quickxor": QuickXor,
+    "dropbox": DropboxHash,
+}
+# What each service publishes. Between folders of this computer sha256 is enough, and calculating the rest takes most of the time.
+SPOKEN = {"drive": {"md5"}, "onedrive": {"quickxor", "sha1", "sha256"}, "dropbox": {"dropbox"}, "box": {"sha1"}}
+
+
+def of_stream(parts: Iterable[bytes], kinds: Iterable[str] = KINDS) -> dict[str, str]:
+    made = {name: KINDS[name]() for name in kinds}
     for part in parts:
-        for h in kinds.values():
+        for h in made.values():
             h.update(part)
-    return {name: h.hexdigest() for name, h in kinds.items()}
+    return {name: h.hexdigest() for name, h in made.items()}
 
 
 def read(path: Path) -> Iterator[bytes]:

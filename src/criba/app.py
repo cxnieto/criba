@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import mimetypes
@@ -25,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image, ImageOps
 
-from criba import bin, rclone, remove
+from criba import bin, changes, rclone, remove
 from criba.find import Group
 from criba.scan import Scan
 from criba.sources import Source, clean_name, service_of, suggestions
@@ -34,7 +33,7 @@ from criba.workers import Readers
 WEB = Path(__file__).parent / "web"
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 STEPS = ("list", "read", "open", "think")
 
 
@@ -54,6 +53,8 @@ class App:
         self.scan: Scan | None = None
         self.work: dict = {}
         self.lock = threading.RLock()
+        # It is there while a review runs. If it is there when the program opens, the last one was cut.
+        self.halfway = rclone.home() / "halfway.json"
 
     def save(self) -> None:
         _store(self.file, {"sources": [asdict(s) for s in self.sources], "main": self.main})
@@ -70,7 +71,8 @@ class App:
         return {
             "sources": [{**asdict(x), "missing": x.local and not Path(x.root).is_dir()} for x in self.sources],
             "main": self.main, "suggested": free, "rclone": bool(rclone.program()), "version": VERSION, "quiet": len(self.quiet), "work": self.work, "folders": _folders(),
-            "scan": s and {"step": s.step, "done": s.done, "total": s.total, "error": s.error, "errors": s.errors},
+            "scan": s and {"step": s.step, "done": s.done, "total": s.total, "error": s.error, "errors": s.errors, "found": s.found, "extra": s.extra},
+            "unfinished": not s and self.halfway.is_file(),
         }
 
     def add_folder(self, body: dict) -> dict:
@@ -160,13 +162,17 @@ class App:
         return {}
 
     def busy(self) -> bool:
-        return bool(self.scan and self.scan.step in STEPS or self.work.get("kind") == "take" and not self.work.get("end") or self.work.get("kind") == "connect" and not self.work.get("error"))
+        s, w = self.scan, self.work
+        looking = bool(s) and (s.step in STEPS or bool(s.extra) and not s.extra.get("end"))
+        return looking or w.get("kind") == "take" and not w.get("end") or w.get("kind") == "connect" and not w.get("error")
 
     # Reviewing
 
     def start(self, body: dict) -> dict:
         if self.scan and self.scan.step in STEPS or self.work.get("kind") == "take" and not self.work.get("end"):
             _bad("busy")
+        if body.get("resume"):
+            body = _load(self.halfway, {})
         places = [s for s in self.sources if not s.local or Path(s.root).is_dir()]
         if not places:
             _bad("no_places")
@@ -176,11 +182,14 @@ class App:
         scan.skip = lambda g: self._key(scan, g) in self.quiet
 
         def go() -> None:
+            _store(self.halfway, {"open_cloud": scan.open_cloud, "photos": scan.see_photos})
             try:
                 scan.run()
             except Exception as e:
                 # For the report: the kind of error and the lines of this program, never the name of a file.
                 self.failures.append(f"{type(e).__name__} at " + " < ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(traceback.extract_tb(e.__traceback__)) if "criba" in f.filename))
+            finally:
+                self.halfway.unlink(missing_ok=True)
 
         threading.Thread(target=go, daemon=True).start()
         return {}
@@ -188,6 +197,29 @@ class App:
     def stop(self, _: dict) -> dict:
         if self.scan:
             self.scan.stopped.set()
+        return {}
+
+    def enough(self, _: dict) -> dict:
+        """Shows what is known so far instead of opening the rest."""
+        if self.scan:
+            self.scan.enough.set()
+        return {}
+
+    def deeper(self, body: dict) -> dict:
+        s = self._ready()
+        if s.extra and not s.extra.get("end") or self.work.get("kind") == "take" and not self.work.get("end"):
+            _bad("busy")
+        keys = [str(k)[:200] for k in body.get("keys", [])][:20]
+        s.extra = {"step": "", "done": 0, "total": 0}
+
+        def go() -> None:
+            try:
+                s.deeper(keys)
+            except Exception as e:
+                self.failures.append(f"deeper: {type(e).__name__} at " + " < ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(traceback.extract_tb(e.__traceback__)) if "criba" in f.filename))
+                s.extra = {**s.extra, "end": True, "error": True}
+
+        threading.Thread(target=go, daemon=True).start()
         return {}
 
     def result(self, _: dict) -> dict:
@@ -201,14 +233,13 @@ class App:
         written = {i: s.seen[i]["when"] for g in s.groups if g.kind == "versions" for i in g.entries if s.seen.get(i, {}).get("when")}
         can = {x.id: x.can_trash and not x.look_only for x in s.sources.values()}
         return {
-            "groups": [asdict(g) for g in s.groups], "info": s.info, "sizes": sizes, "about": s.about, "errors": s.errors,
+            "later": {k: len(v) for k, v in s.later().items()}, "groups": [asdict(g) for g in s.groups], "info": s.info, "sizes": sizes, "about": s.about, "errors": s.errors,
             "entries": {i: [s.entries[i].source, s.entries[i].path, s.entries[i].size, written.get(i, s.entries[i].mtime), s.entries[i].cloud_only, s.entries[i].mine and can[s.entries[i].source]] for i in used},
         }
 
     @staticmethod
     def _key(s: Scan, g: Group) -> str:
-        names = sorted(f"{s.entries[i].source}/{s.entries[i].path}" for i in g.entries) or sorted(f"{a}/{b}" for a, b in g.folders)
-        return hashlib.sha256(json.dumps([g.kind, names]).encode()).hexdigest()[:24]
+        return s.key(g, s.entries)
 
     def hush(self, body: dict) -> dict:
         """'These are not copies': the same group is not shown again."""
@@ -234,15 +265,13 @@ class App:
             for e in (a, b):
                 if not s.reachable(e):
                     _bad("cloud")
-                found = s._ask(readers, e, do="text")
-                texts.append(found.get("text") or _bad("no_text"))
+                known = s.seen.get(e.id, {})
+                do = "written" if "text" in known else "text"
+                texts.append(known.get("text") or s._ask(readers, e, do=do, timeout=300).get("text") or _bad("no_text"))
         finally:
             readers.close()
-        # In sentences: a PDF cuts its lines anywhere, so the lines of two formats never match.
-        x, y = ([p for p in re.split(r"(?<=[.!?:;])\s+", " ".join(t)) if p] if a.ext != b.ext else t for t in texts)
-        plain = [[" ".join(re.findall(r"\w+", p.lower())) for p in some] for some in (x, y)]
-        only = [[p for p, k in zip(some, mine, strict=True) if k and k not in other][:300] for some, mine, other in ((x, plain[0], set(plain[1])), (y, plain[1], set(plain[0])))]
-        return {"only": only}
+        # A PDF or a scan cuts its lines anywhere, so the lines of two formats never match.
+        return changes.between(*texts, together=a.ext != b.ext or a.ext == ".pdf" or any("text" in s.seen.get(e.id, {}) for e in (a, b)))
 
     # Afterwards
 
@@ -299,7 +328,7 @@ class App:
         empties = {f for g in s.groups if g.kind == "empty" for f in g.folders}
         if not set(chosen) <= allowed or not set(folders) <= empties or len(set(chosen)) != len(chosen):
             _bad("unknown")
-        if self.work.get("kind") == "take" and not self.work.get("end"):
+        if self.work.get("kind") == "take" and not self.work.get("end") or s.extra and not s.extra.get("end"):
             _bad("busy")
         try:
             remove.check(s.groups, set(chosen))
@@ -380,7 +409,7 @@ def _still(g: Group, folders: list[tuple[str, str]]) -> bool:
         return g.folders[0] not in folders
     if g.kind == "folders":
         return len(g.sets) > 1
-    return g.kind == "project" or len(g.entries) >= (2 if g.kind in ("twins", "photos", "versions", "inside") else 1)
+    return g.kind == "project" or len(g.entries) >= (2 if g.kind in ("twins", "photos", "versions", "inside", "films") else 1)
 
 
 def _measure(s: Scan) -> None:
@@ -389,7 +418,7 @@ def _measure(s: Scan) -> None:
             continue
         if g.kind == "folders":
             g.size = sum(s.entries[i].size for some in g.sets[1:] for i in some)
-        elif g.kind in ("twins", "photos", "versions", "inside"):
+        elif g.kind in ("twins", "photos", "versions", "inside", "films"):
             if g.keep not in g.entries:
                 g.keep = g.entries[0]
             g.size = sum(s.entries[i].size for i in g.entries if i != g.keep)
@@ -436,7 +465,7 @@ def _bad(why: str) -> None:
 def make(app: App, port: int) -> tuple[ThreadingHTTPServer, str]:
     key = secrets.token_urlsafe(24)
     actions = {name: getattr(app, name) for name in ("state", "add_folder", "add_account", "drop", "set_main", "start", "stop", "result", "take", "show",
-                                                       "look_only", "reconnect", "ping", "hush", "unhush", "compare", "history", "restore", "report")}
+                                                       "enough", "deeper", "look_only", "reconnect", "ping", "hush", "unhush", "compare", "history", "restore", "report")}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Criba"

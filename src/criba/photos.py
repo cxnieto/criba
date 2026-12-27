@@ -46,18 +46,18 @@ def look(source: Path | bytes) -> Look | None:
             taken, edited = _taken(raw), bool(EDITOR.search(str(raw.getexif().get(0x0131) or "")))
             raw.draft("RGB", (SIDE, SIDE))
             whole = ImageOps.exif_transpose(raw).convert("RGB")
-            image, color = whole.convert("L"), whole.resize((8, 8), Image.Resampling.BOX).tobytes()
+            color = whole.resize((8, 8), Image.Resampling.BOX, reducing_gap=1.0).tobytes()
+            image = whole.convert("L")
+            image.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
     except (OSError, UnidentifiedImageError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
-    big = image.copy()
-    big.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
     small = image.resize((16, 16), Image.Resampling.BOX)
     across, down = image.resize((9, 8), Image.Resampling.BOX).tobytes(), image.resize((8, 9), Image.Resampling.BOX).tobytes()
     bits = 0
     for y in range(8):
         for x in range(8):
             bits = bits << 2 | (across[y * 9 + x] < across[y * 9 + x + 1]) << 1 | (down[y * 8 + x] < down[(y + 1) * 8 + x])
-    return Look(bits, small.tobytes(), pixels, sharpness(big), taken, ImageStat.Stat(small).stddev[0] < 9, color, edited)
+    return Look(bits, small.tobytes(), pixels, sharpness(image), taken, ImageStat.Stat(small).stddev[0] < 9, color, edited)
 
 
 def sharpness(image: Image.Image) -> float:
@@ -67,8 +67,9 @@ def sharpness(image: Image.Image) -> float:
     """
     if min(image.size) < 64:
         return 1.0
-    fine = ImageChops.difference(image, image.filter(ImageFilter.GaussianBlur(1)))
-    thick = ImageChops.difference(image.filter(ImageFilter.GaussianBlur(1)), image.filter(ImageFilter.GaussianBlur(4)))
+    soft = image.filter(ImageFilter.GaussianBlur(1))
+    fine = ImageChops.difference(image, soft)
+    thick = ImageChops.difference(soft, image.filter(ImageFilter.GaussianBlur(4)))
     cells = []
     w, h = image.width // 6, image.height // 6
     for y in range(6):

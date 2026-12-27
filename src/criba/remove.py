@@ -24,7 +24,7 @@ def check(groups: list[Group], chosen: set[int]) -> None:
     for g in groups:
         if g.kind == "twins" and chosen.issuperset(g.entries):
             raise RefusedError("all_copies")
-        if g.kind in ("photos", "versions", "inside") and chosen.issuperset(g.entries):
+        if g.kind in ("photos", "versions", "inside", "films") and chosen.issuperset(g.entries):
             raise RefusedError("all_copies")
         if g.kind == "folders" and all(chosen.issuperset(s) or not s for s in g.sets):
             raise RefusedError("all_copies")
@@ -85,7 +85,7 @@ def take(
     stay = keepers(groups, asked)
     stay |= folder_keepers(groups, asked, entries)
     # What only looks alike cannot be compared byte by byte, but what stays has to be there, untouched.
-    alike = {i: (g.kind, [k for k in g.entries if k not in asked]) for g in groups if g.kind in ("photos", "versions", "inside") for i in g.entries if i in asked}
+    alike = {i: (g.kind, [k for k in g.entries if k not in asked]) for g in groups if g.kind in ("photos", "versions", "inside", "films") for i in g.entries if i in asked}
     reasons = {i: g.kind for g in groups for i in g.entries if i in asked}
     done: list[int] = []
     kept: list[tuple[int, str]] = []

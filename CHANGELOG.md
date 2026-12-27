@@ -1,5 +1,14 @@
 # Changes
 
+## 1.2.0
+
+- Twice as fast the first time, and more on computers with more processors.
+- If the computer goes off, the review continues where it was. The results can be seen before it ends, and it says how long is left.
+- A closer look, while the results are already on the page: the same video in another quality, and closed eyes in photos taken in a row.
+- Reads Word, Excel and PowerPoint files from before 2007, without Office. Opens documents with a password that you type.
+- *See what changed* pairs the sentences and points out money, dates, percentages and deadlines.
+- The main button is always in sight, and similar photos are shown larger.
+
 ## 1.1.0
 
 - Opens every file on the computer: compares documents by their text, finds damaged ones, and recognizes the same song, video or `.zip` under other labels.

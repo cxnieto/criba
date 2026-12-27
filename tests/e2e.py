@@ -7,15 +7,24 @@ import sys
 import tempfile
 import time
 import zipfile
+from importlib.util import find_spec
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_criba import blob, put, scene
+from test_deep import FILES, movie, paper
 from test_reader import TEXT, docx, pdf
 
 SHOTS = os.environ.get("SHOTS")
+SCANS = find_spec("legible") is not None
+LEASE = [
+    "El propietario entrega el apartamento limpio, pintado y con todas sus llaves.",
+    "El inquilino avisará con tiempo antes de hacer cualquier cambio en las paredes.",
+    "Las áreas comunes del edificio son de todos y cada quien las deja como las encontró.",
+    "Cualquier daño que no sea por el uso normal lo repara quien lo causó, a su costo.",
+]
 
 
 def build(root: Path) -> None:
@@ -43,6 +52,13 @@ def build(root: Path) -> None:
     with zipfile.ZipFile(put(root, "OneDrive/libro.zip", "x"), "w") as z:
         z.writestr("capitulo.txt", "uno")
     (root / "OneDrive/Nueva carpeta").mkdir()
+    docx(root / "OneDrive/Casa/Contrato de alquiler.docx", [*LEASE, "El canon será de B/. 950.00 al mes, pagado el 5 de junio de 2026."], "2026-06-01T10:00:00Z")
+    docx(root / "Mi unidad/Casa/Contrato de alquiler (viejo).docx", [*LEASE, "El canon será de B/. 850.00 al mes, pagado el 1 de mayo de 2026.", "Se permiten mascotas pequeñas."], "2026-05-01T10:00:00Z")
+    paper(root / "Mi unidad/Escaneos/Escaneo 0012.pdf", TEXT[:5])
+    put(root, "OneDrive/Universidad/Contrato.pdf", (FILES / "clave.pdf").read_bytes())
+    put(root, "Mi unidad/Contratos/Contrato firmado.docx", (FILES / "clave.docx").read_bytes())
+    movie(root / "OneDrive/Videos/Paseo a Boquete.mp4", (960, 720), 60)
+    movie(root / "Mi unidad/WhatsApp Video/VID-2026-WA01.mp4", (320, 240), 60)
     put(root, 'Mi unidad/<img src=x onerror="window.hacked=1">.bin', blob(9))
     put(root, "OneDrive/copia rara.bin", blob(9))
 
@@ -76,6 +92,8 @@ def main() -> None:
             page.get_by_role("button", name="Google Drive", exact=True).first.click()
             expect(page.locator(".places li")).to_have_count(2)
             shot("home")
+            box = page.get_by_role("button", name="Revisar", exact=True).bounding_box()
+            assert box and box["y"] + box["height"] < 900, "the main button has to be in sight"
             page.get_by_placeholder("Pega la ruta").fill(str(root / "OneDrive/Fotos"))
             page.get_by_role("button", name="Agregar", exact=True).click()
             expect(page.locator("#live")).to_contain_text("Ya está dentro")
@@ -87,6 +105,31 @@ def main() -> None:
             names = [n.split("\n")[0] for n in nav]
             assert names[:6] == ["Carpetas repetidas", "Copias", "Versiones", "Fotos parecidas", "No abren", "Se vuelve a crear solo"]
             assert names[6:] == ["Ya descomprimidos", "Instaladores viejos", "Temporales", "Carpetas vacías"]
+            if SCANS:
+                expect(page.locator("#deeper")).to_contain_text("1 escaneo")
+            expect(page.locator("#deeper")).to_contain_text("2 videos")
+            page.get_by_role("button", name="Marcar todas las copias").click()
+            page.get_by_role("button", name="Mirar a fondo").click()
+            shot("deeper")
+            expect(page.locator("#live")).to_contain_text("Listo", timeout=60_000)
+            # The marks stay where they were.
+            expect(page.locator(".group .row.out")).to_have_count(1)
+            page.get_by_role("button", name="Quitar marcas").click()
+            page.get_by_placeholder("Contraseña").fill("no es")
+            page.get_by_role("button", name="Abrir", exact=True).click()
+            expect(page.locator("#live")).to_contain_text("no abre ninguno", timeout=30_000)
+            page.get_by_placeholder("Contraseña").fill("clave1")
+            page.get_by_role("button", name="Abrir", exact=True).click()
+            expect(page.locator("#live")).to_contain_text("Abrí 2 archivos", timeout=30_000)
+            expect(page.locator("#deeper section")).to_have_count(0)
+            page.locator("[data-kind=films]").click()
+            expect(page.locator(".note").last).to_contain_text("de la resolución")
+            shot("films")
+            page.locator("[data-kind=versions]").click()
+            if SCANS:
+                expect(page.locator(".groups")).to_contain_text("Escaneo 0012.pdf")
+            expect(page.locator(".groups")).to_contain_text("Contrato firmado.docx")
+            page.locator("[data-kind=folders]").click()
             page.get_by_role("button", name="Marcar todas las copias").click()
             expect(page.locator(".group .row.out")).to_have_count(1)
             assert "Respaldo 2024" in page.locator(".row.out .at").inner_text()
@@ -101,11 +144,15 @@ def main() -> None:
             page.get_by_role("button", name="Marcar lo que no pierde nada").click()
             expect(page.locator(".group .row.out")).to_have_count(1)
             assert page.locator(".row.out .at").inner_text().endswith("Universidad/Informe.docx")
-            expect(page.locator(".note.look").last).to_contain_text("de su texto no está")
+            expect(page.locator(".note.look", has_text="de su texto no está").first).to_be_visible()
             shot("versions")
-            page.locator(".row", has_text="de su texto no está").get_by_role("button", name="Ver qué cambia").click()
+            page.locator(".row", has_text="transporte.docx").get_by_role("button", name="Ver qué cambia").click()
             expect(page.locator("dialog")).to_contain_text("los planos, el presupuesto detallado")
             shot("compare")
+            page.keyboard.press("Escape")
+            page.locator(".row", has_text="(viejo)").get_by_role("button", name="Ver qué cambia").click()
+            expect(page.locator(".changed .fact")).to_have_text(["dinero", "fecha"])
+            shot("changes")
             page.keyboard.press("Escape")
             page.locator("[data-kind=damaged]").click()
             shot("damaged")
@@ -162,7 +209,9 @@ def main() -> None:
             page.get_by_role("button", name="Revisar otra vez").click()
             page.wait_for_selector(".found", timeout=60_000)
             expect(page.locator("h1")).to_contain_text("Casi todo está en orden")
-            assert [n.split("\n")[0] for n in page.locator(".found nav button").all_inner_texts()] == ["Versiones", "No abren", "Proyectos repetidos"][:2]
+            expect(page.locator(".found nav button")).to_have_count(2)
+            last = [n.split("\n")[0] for n in page.locator(".found nav button").all_inner_texts()]
+            assert last == ["Versiones", "No abren"], last
             page.set_viewport_size({"width": 390, "height": 800})
             page.get_by_role("button", name="Cambiar lugares").click()
             shot("phone")

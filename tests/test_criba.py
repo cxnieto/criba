@@ -352,3 +352,18 @@ def test_client_file():
         with pytest.raises(rclone.CloudError):
             rclone.client_from(bad)
     assert "abc123" not in rclone.explain("2026/12/26 10:00:00 ERROR : failed: token=abc123")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Recycle Bin of Windows")
+def test_windows_recycle_bin(tmp_path):
+    root = tmp_path / "x"
+    put(root, "a.bin", blob(1))
+    put(root, "copias/a.bin", blob(1))
+    title = f"criba-{time.time_ns()}"
+    put(root, f"{title}.txt", b"y" * 400)
+    put(root, f"copias/{title}.txt", b"y" * 400)
+    done, kept = take(run(place(root)), f"copias/{title}.txt")
+    assert done and not kept and not (root / f"copias/{title}.txt").exists()
+    script = "(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object { $_.Name }"
+    names = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=60).stdout
+    assert title in names

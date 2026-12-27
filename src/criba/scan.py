@@ -4,6 +4,7 @@ import contextlib
 import sqlite3
 import threading
 from collections import defaultdict
+from contextlib import suppress
 from concurrent.futures import ThreadPoolExecutor
 
 from criba import photos, rclone
@@ -122,6 +123,12 @@ class Scan:
                 by_size[e.size].append(e)
         todo: list[Entry] = []
         for size, same in by_size.items():
+            for e in same if len(same) > 1 else ():
+                # Windows does not say in the listing when two names are the same file: it has to be asked one by one.
+                if not e.ref and self.sources[e.source].local:
+                    with suppress(OSError):
+                        info = self.sources[e.source].file(e.path).stat()
+                        e.ref = (info.st_dev, info.st_ino) if info.st_ino else None
             if len(same) < 2:
                 continue
             here = [e for e in same if self.readable(e)]

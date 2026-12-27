@@ -1,0 +1,27 @@
+[project]
+name = "criba"
+version = "1.0.0"
+description = "Finds repeated files, similar photos and junk across your folders and clouds, and deletes only to the trash"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Christian Xavier Nieto" }]
+requires-python = ">=3.12"
+dependencies = ["pillow>=12", "pillow-heif>=1.1", "send2trash>=1.8", "pywin32>=311; sys_platform == 'win32'"]
+
+[project.scripts]
+criba = "criba.app:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.14", "playwright>=1.56"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 200
+target-version = "py312"
+lint.select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

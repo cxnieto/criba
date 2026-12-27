@@ -1,0 +1,146 @@
+"""Uses the real page in Chrome on a folder made for the test. Run: python tests/e2e.py"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_criba import blob, put, scene
+
+SHOTS = os.environ.get("SHOTS")
+
+
+def build(root: Path) -> None:
+    for i in range(7):
+        scene(i).save(put(root, f"OneDrive/Fotos/Boquete/IMG_{2040 + i}.jpg", "x"), quality=92)
+    for i in range(3):
+        scene(i).resize((800, 600)).save(put(root, f"Mi unidad/WhatsApp Images/IMG-2023{i}-WA.jpg", "x"), quality=60)
+    for i in range(3, 6):
+        put(root, f"Mi unidad/Camara/IMG_{2040 + i} (1).jpg", (root / f"OneDrive/Fotos/Boquete/IMG_{2040 + i}.jpg").read_bytes())
+    for base in ("OneDrive/Universidad/HCI", "Mi unidad/Respaldo 2024/HCI"):
+        for i, name in enumerate(("Propuesta.pdf", "Encuesta.xlsx", "Entrega final.docx", "Prototipo.psd")):
+            put(root, f"{base}/{name}", blob(i, 400_000 + i * 700_000))
+    put(root, "OneDrive/Juegos/Moonfletch/Assets/arco.png", blob(8))
+    put(root, "OneDrive/Juegos/Moonfletch/ProjectSettings/ProjectVersion.txt", "6000")
+    for i in range(6):
+        put(root, f"OneDrive/Juegos/Moonfletch/Library/{i}.bin", blob(20 + i, 1_500_000))
+    put(root, "Mi unidad/Descargas/installer.exe", blob(4, 5_000_000))
+    put(root, "Mi unidad/~$notas.docx", "x")
+    put(root, "OneDrive/libro/capitulo.txt", "uno")
+    with zipfile.ZipFile(put(root, "OneDrive/libro.zip", "x"), "w") as z:
+        z.writestr("capitulo.txt", "uno")
+    (root / "OneDrive/Nueva carpeta").mkdir()
+    put(root, 'Mi unidad/<img src=x onerror="window.hacked=1">.bin', blob(9))
+    put(root, "OneDrive/copia rara.bin", blob(9))
+
+
+def main() -> None:
+    work = Path(tempfile.mkdtemp(prefix="criba-"))
+    root = work / "casa"
+    build(root)
+    env = {**os.environ, "HOME": str(root), "CRIBA_HOME": str(work / "data"), "XDG_DATA_HOME": str(work / "share")}
+    server = subprocess.Popen([sys.executable, "-m", "criba", "--no-browser", "--port", "0"], env=env, stdout=subprocess.PIPE, text=True)
+    url = server.stdout.readline().split(" ", 1)[1].strip()
+    errors: list[str] = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), args=["--no-sandbox"])
+            page = browser.new_context(viewport={"width": 1440, "height": 900}, locale="es-PA").new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+            def shot(name: str) -> None:
+                if SHOTS:
+                    page.wait_for_timeout(900)
+                    page.screenshot(path=f"{SHOTS}/{name}.png")
+
+            clean = url.split("?")[0]
+            assert page.request.get(clean).status == 403
+            page.goto(url)
+            assert "key" not in page.url
+            assert page.request.post(f"{clean}api/state", headers={"host": "evil.test"}, data="{}").status == 403
+            page.get_by_role("button", name="OneDrive", exact=True).first.click()
+            page.get_by_role("button", name="Google Drive", exact=True).first.click()
+            expect(page.locator(".places li")).to_have_count(2)
+            shot("home")
+            page.get_by_placeholder("Pega la ruta").fill(str(root / "OneDrive/Fotos"))
+            page.get_by_role("button", name="Agregar", exact=True).click()
+            expect(page.locator("#live")).to_contain_text("Ya está dentro")
+            page.get_by_role("button", name="Revisar", exact=True).click()
+            page.wait_for_selector(".found", timeout=60_000)
+            shot("found")
+            nav = page.locator(".found nav button").all_inner_texts()
+            print([n.replace("\n", " ") for n in nav])
+            names = [n.split("\n")[0] for n in nav]
+            assert names[:4] == ["Carpetas repetidas", "Copias", "Fotos parecidas", "Se vuelve a crear solo"]
+            assert names[4:] == ["Ya descomprimidos", "Instaladores viejos", "Temporales", "Carpetas vacías"]
+            page.get_by_role("button", name="Marcar todas las copias").click()
+            expect(page.locator(".group .row.out")).to_have_count(1)
+            assert "Respaldo 2024" in page.locator(".row.out .at").inner_text()
+            shot("folders")
+            # The last copy cannot be marked.
+            page.locator(".group .row:not(.out) input").first.click()
+            expect(page.locator("#live")).to_contain_text("Una copia tiene que quedarse")
+            page.locator("[data-kind=twins]").click()
+            page.get_by_role("button", name="Marcar todas las copias").click()
+            shot("copies")
+            page.locator("[data-kind=photos]").click()
+            page.get_by_role("button", name="Marcar todas las copias").click()
+            for _ in range(50):
+                if page.evaluate("[...document.querySelectorAll('.picture img')].every(i => i.naturalWidth)"):
+                    break
+                page.wait_for_timeout(100)
+            else:
+                raise AssertionError("the photos do not show")
+            shot("photos")
+            for kind in ("made", "temp", "empty", "installer", "unpacked"):
+                page.locator(f"[data-kind={kind}]").click()
+                page.get_by_role("button", name="Marcar todo").click()
+            page.get_by_role("button", name="Mandar a la papelera").click()
+            page.wait_for_selector("dialog[open]")
+            shot("confirm")
+            before = {str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()}
+            page.get_by_role("button", name="Sí, a la papelera").click()
+            page.wait_for_selector("dialog[open] h2:has-text('Moviste')", timeout=60_000)
+            shot("done")
+            after = {str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()}
+            gone = before - after
+            print(len(gone), "files moved")
+            assert not any(g.startswith("OneDrive/Fotos") or "Assets" in g for g in gone)
+            assert "OneDrive/Universidad/HCI/Propuesta.pdf" in after and "Mi unidad/Respaldo 2024/HCI/Propuesta.pdf" in gone
+            assert not (root / "OneDrive/Nueva carpeta").exists() and not (root / "OneDrive/Juegos/Moonfletch/Library").exists()
+            trashed = list((work / "share/Trash/files").rglob("*"))
+            assert len([f for f in trashed if f.is_file()]) == len(gone)
+            log = [json.loads(x) for x in (work / "data/removed.jsonl").read_text("utf8").splitlines()]
+            assert len(log) == len(gone)
+            page.get_by_role("button", name="Seguir", exact=True).click()
+            page.get_by_role("button", name="Revisar otra vez").click()
+            page.wait_for_selector(".found", timeout=60_000)
+            expect(page.locator("h1")).to_contain_text("Casi todo está en orden")
+            assert page.locator(".found nav button").count() == 1
+            page.set_viewport_size({"width": 390, "height": 800})
+            page.get_by_role("button", name="Cambiar lugares").click()
+            shot("phone")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#lang").click()
+            expect(page.locator("h1")).to_contain_text("Almost everything")
+            assert page.evaluate("window.hacked") is None
+            browser.close()
+    finally:
+        server.terminate()
+    real = [e for e in errors if "403" not in e and "400" not in e]
+    assert not real, real
+    print("all good")
+
+
+if __name__ == "__main__":
+    start = time.time()
+    main()
+    print(f"{time.time() - start:.0f} s")

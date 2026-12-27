@@ -15,6 +15,8 @@ register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 300_000_000
 KINDS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 SIDE = 512
+EDITOR = re.compile(r"photoshop|lightroom|snapseed|gimp|picsart|vsco|canva|pixelmator|affinity|facetune|photoscape", re.I)
+TOUCHED = re.compile(r"([-_ ](edited|editad[oa]|edit|retocad[oa])\b|^IMG_E\d)", re.I)
 
 
 @dataclass(slots=True)
@@ -25,15 +27,26 @@ class Look:
     sharp: float
     taken: float
     plain: bool
+    color: bytes = b""
+    edited: bool = False
+
+
+def pack(a: Look) -> list:
+    return [f"{a.bits:x}", a.small.hex(), a.pixels, a.sharp, a.taken, a.plain, a.color.hex(), a.edited]
+
+
+def unpack(v: list) -> Look:
+    return Look(int(v[0], 16), bytes.fromhex(v[1]), v[2], v[3], v[4], v[5], bytes.fromhex(v[6]), v[7])
 
 
 def look(source: Path | bytes) -> Look | None:
     try:
         with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as raw:
             pixels = raw.width * raw.height
-            taken = _taken(raw)
+            taken, edited = _taken(raw), bool(EDITOR.search(str(raw.getexif().get(0x0131) or "")))
             raw.draft("RGB", (SIDE, SIDE))
-            image = ImageOps.exif_transpose(raw).convert("L")
+            whole = ImageOps.exif_transpose(raw).convert("RGB")
+            image, color = whole.convert("L"), whole.resize((8, 8), Image.Resampling.BOX).tobytes()
     except (OSError, UnidentifiedImageError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
     big = image.copy()
@@ -44,7 +57,7 @@ def look(source: Path | bytes) -> Look | None:
     for y in range(8):
         for x in range(8):
             bits = bits << 2 | (across[y * 9 + x] < across[y * 9 + x + 1]) << 1 | (down[y * 8 + x] < down[(y + 1) * 8 + x])
-    return Look(bits, small.tobytes(), pixels, sharpness(big), taken, ImageStat.Stat(small).stddev[0] < 9)
+    return Look(bits, small.tobytes(), pixels, sharpness(big), taken, ImageStat.Stat(small).stddev[0] < 9, color, edited)
 
 
 def sharpness(image: Image.Image) -> float:
@@ -94,6 +107,17 @@ def same(a: Look, b: Look) -> bool:
 
 def score(a: Look, size: int) -> tuple:
     return (round(min(a.sharp, 0.9), 1) if a.sharp < 0.45 else 1, a.pixels, a.sharp, size)
+
+
+def differs(a: Look, b: Look) -> str:
+    """Why two photos that look alike are not just the same one in another size."""
+    bits, light = _far(a, b)
+    if a.taken and b.taken and a.taken != b.taken or bits > 10:
+        return "burst"
+    spots = max(abs(x - y) for x, y in zip(a.small, b.small, strict=True))
+    color = sum(abs(x - y) for x, y in zip(a.color, b.color, strict=False)) / max(1, len(a.color))
+    # Something written on top changes one spot a lot; a filter changes the color of everything.
+    return "edited" if a.edited != b.edited or spots > 28 or color > 7 or light > 5 else ""
 
 
 def group(looks: dict[int, Look], sizes: dict[int, int]) -> list[list[int]]:

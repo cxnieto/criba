@@ -26,6 +26,9 @@ class Group:
     why: str = ""
     folders: list[tuple[str, str]] = field(default_factory=list)
     sets: list[list[int]] = field(default_factory=list)
+    # What to say about each file, and the ones that nobody should mark without looking.
+    notes: dict[int, list] = field(default_factory=dict)
+    careful: list[int] = field(default_factory=list)
     id: int = 0
 
 
@@ -59,11 +62,21 @@ def twins(entries: Iterable[Entry]) -> list[tuple[list[Entry], bool]]:
         # The ones with more fingerprints go first: a local file joins two clouds that do not speak alike.
         rest: list[Entry] = []
         seen: set[tuple[int, int]] = set()
+        # Thousands of files can weigh the same. While all of them have this fingerprint, looking it up is enough.
+        by_sha: dict[str, list[Entry]] = {}
         for e in sorted(same, key=lambda e: -len(e.hashes)):
             if e.ref:
                 if e.ref in seen:
                     continue
                 seen.add(e.ref)
+            sha = e.hashes.get("sha256")
+            if sha and len(by_sha) == len(classes):
+                if sha in by_sha:
+                    by_sha[sha].append(e)
+                else:
+                    classes.append([e])
+                    by_sha[sha] = classes[-1]
+                continue
             home = next((c for c in classes if any(equal(e, x) for x in c)), None)
             if home is not None:
                 home.append(e)
@@ -89,9 +102,18 @@ COPY = re.compile(r"\(\d+\)|\bcopia\b|\bcopy\b|- copy|\bcopia de\b", re.I)
 PASSING = re.compile(r"(^|/)(downloads|descargas|temp|tmp|whatsapp[^/]*|desktop|escritorio|backup[^/]*|respaldo[^/]*|old|viejo)(/|$)", re.I)
 
 
-def best(entries: list[Entry], main: str | None) -> Entry:
-    """Which copy to keep: the one in the main place, with a clean name, in a real folder and the oldest."""
-    return min(entries, key=lambda e: (not e.mine, e.source != main, bool(COPY.search(e.name)), bool(PASSING.search(e.path)), -min(e.path.count("/"), 3), e.mtime, len(e.path)))
+REASONS = ("others", "main", "name", "folder", "deep", "oldest", "short")
+
+
+def _rank(e: Entry, main: str | None) -> tuple:
+    return (not e.mine, e.source != main, bool(COPY.search(e.name)), bool(PASSING.search(e.path)), -min(e.path.count("/"), 3), e.mtime, len(e.path))
+
+
+def best(entries: list[Entry], main: str | None) -> tuple[Entry, str]:
+    """Which copy to keep, and why. Their content is the same, so what decides is where each one is."""
+    order = sorted(entries, key=lambda e: _rank(e, main))
+    first, second = _rank(order[0], main), _rank(order[1], main)
+    return order[0], next((why for why, a, b in zip(REASONS, first, second, strict=True) if a != b), "short")
 
 
 def mirrored(sources: list[Source], by_source: dict[str, list[Entry]]) -> list[tuple[str, str]]:
@@ -214,20 +236,12 @@ def review(sources: list[Source], entries: list[Entry], empty: dict[str, list[st
     for same, sure in found:
         if same[0].size < MIN_SIZE or all(e.id in covered for e in same):
             continue
-        keep = best(same, main)
+        keep, why = best(same, main)
         order = [keep, *sorted((e for e in same if e is not keep), key=lambda e: (e.source, e.path))]
-        groups.append(Group("twins", [e.id for e in order], keep=keep.id, sure=sure, title=keep.name, size=keep.size * (len(same) - 1)))
+        groups.append(Group("twins", [e.id for e in order], keep=keep.id, sure=sure, title=keep.name, size=keep.size * (len(same) - 1), why=why))
         covered |= {e.id for e in same}
 
     lone = [e for e in usable if e.id not in covered]
-    works: dict[tuple[str, str, str], list[Entry]] = defaultdict(list)
-    for e in lone:
-        if e.ext in WRITTEN and (base := base_name(e.name[: -len(e.ext)])):
-            works[e.source, e.folder, f"{base}{e.ext}"].append(e)
-    for same in works.values():
-        if len(same) > 2:
-            order = sorted(same, key=lambda e: -e.mtime)
-            groups.append(Group("versions", [e.id for e in order], keep=order[0].id, sure=False, title=order[0].name, size=sum(e.size for e in order[1:])))
     for e in lone:
         age = (now - e.mtime) / DAY if e.mtime else 0
         if SHOT.search(e.name) and age > 180:
@@ -235,7 +249,7 @@ def review(sources: list[Source], entries: list[Entry], empty: dict[str, list[st
         elif e.size > 200 << 20 and age > 365:
             groups.append(Group("big", [e.id], sure=False, title=e.name, size=e.size))
 
-    return groups, {"mirrors": mirrors, "projects": len(projects)}
+    return groups, {"mirrors": mirrors, "projects": len(projects), "usable": [e.id for e in usable]}
 
 
 def folder_rank(folder: tuple[str, str, list[Entry]], main: str | None) -> tuple:

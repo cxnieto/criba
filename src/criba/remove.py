@@ -1,13 +1,15 @@
 """The only code that takes files away. It always checks again, always leaves one copy and always uses the trash."""
 
+import contextlib
 import json
 import os
 import time
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from send2trash import send2trash
 
-from criba import rclone
+from criba import rclone, reader
 from criba.find import Group, equal
 from criba.hashes import of_stream, read
 from criba.sources import Entry, Source
@@ -22,7 +24,7 @@ def check(groups: list[Group], chosen: set[int]) -> None:
     for g in groups:
         if g.kind == "twins" and chosen.issuperset(g.entries):
             raise RefusedError("all_copies")
-        if g.kind in ("photos", "versions") and chosen.issuperset(g.entries):
+        if g.kind in ("photos", "versions", "inside") and chosen.issuperset(g.entries):
             raise RefusedError("all_copies")
         if g.kind == "folders" and all(chosen.issuperset(s) or not s for s in g.sets):
             raise RefusedError("all_copies")
@@ -82,6 +84,8 @@ def take(
     check(groups, asked)
     stay = keepers(groups, asked)
     stay |= folder_keepers(groups, asked, entries)
+    # What only looks alike cannot be compared byte by byte, but what stays has to be there, untouched.
+    alike = {i: (g.kind, [k for k in g.entries if k not in asked]) for g in groups if g.kind in ("photos", "versions", "inside") for i in g.entries if i in asked}
     reasons = {i: g.kind for g in groups for i in g.entries if i in asked}
     done: list[int] = []
     kept: list[tuple[int, str]] = []
@@ -94,6 +98,8 @@ def take(
             entry = entries[i]
             source = sources[entry.source]
             try:
+                if i in alike and i not in stay:
+                    _stays(entry, alike[i][0], [entries[k] for k in alike[i][1]], sources)
                 _one(entry, source, [entries[k] for k in stay.get(i, [])], i in stay, sources)
             except RefusedError as e:
                 kept.append((i, str(e)))
@@ -102,10 +108,27 @@ def take(
                 kept.append((i, f"error: {e}"[:200]))
                 continue
             done.append(i)
-            log.write(json.dumps({"when": time.time(), "source": source.name, "path": entry.path, "size": entry.size, "why": reasons.get(i, "")}, ensure_ascii=False) + "\n")
+            full = str(Path(source.root, entry.path)) if source.local else ""
+            line = {"when": time.time(), "source": source.name, "path": entry.path, "size": entry.size, "why": reasons.get(i, ""), "full": full, "service": source.service}
+            log.write(json.dumps(line, ensure_ascii=False) + "\n")
             log.flush()
     tick(len(chosen), len(chosen))
     return done, kept
+
+
+def _stays(entry: Entry, kind: str, others: list[Entry], sources: dict[str, Source]) -> None:
+    for other in others:
+        here = now(other, sources[other.source])
+        if not here or here.size != other.size or abs(here.mtime - other.mtime) > 2:
+            continue
+        a, b = sources[entry.source], sources[other.source]
+        if kind != "inside" or not a.local or not b.local:
+            return
+        with contextlib.suppress(reader.Damaged, reader.Locked, ValueError):
+            found = reader.essence(a.file(entry.path))
+            if found and found == reader.essence(b.file(other.path)):
+                return
+    raise RefusedError("keeper_gone")
 
 
 def folder_keepers(groups: list[Group], asked: set[int], entries: dict[int, Entry]) -> dict[int, list[int]]:
@@ -123,6 +146,8 @@ def folder_keepers(groups: list[Group], asked: set[int], entries: dict[int, Entr
 
 
 def _one(entry: Entry, source: Source, others: Iterable[Entry], repeated: bool, sources: dict[str, Source]) -> None:
+    if source.look_only:
+        raise RefusedError("look_only")
     if not source.can_trash:
         raise RefusedError("no_trash")
     if not entry.mine:
@@ -140,7 +165,7 @@ def _one(entry: Entry, source: Source, others: Iterable[Entry], repeated: bool, 
         else:
             raise RefusedError("not_equal")
     if source.local:
-        send2trash(str(source.file(entry.path)))
+        send2trash(str(Path(source.root, entry.path)))
     else:
         rclone.trash(source.root, source.service, entry.path)
 

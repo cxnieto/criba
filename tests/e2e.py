@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_criba import blob, put, scene
+from test_reader import TEXT, docx, pdf
 
 SHOTS = os.environ.get("SHOTS")
 
@@ -25,8 +26,13 @@ def build(root: Path) -> None:
     for i in range(3, 6):
         put(root, f"Mi unidad/Camara/IMG_{2040 + i} (1).jpg", (root / f"OneDrive/Fotos/Boquete/IMG_{2040 + i}.jpg").read_bytes())
     for base in ("OneDrive/Universidad/HCI", "Mi unidad/Respaldo 2024/HCI"):
-        for i, name in enumerate(("Propuesta.pdf", "Encuesta.xlsx", "Entrega final.docx", "Prototipo.psd")):
-            put(root, f"{base}/{name}", blob(i, 400_000 + i * 700_000))
+        pdf(root / base / "Propuesta.pdf", ["Una aplicación para avisar de calles en mal estado, con mapa, fotos y seguimiento de cada reporte hasta que alguien lo repare."])
+        put(root, f"{base}/Prototipo.psd", b"8BPS" + blob(3, 2_500_000))
+        put(root, f"{base}/Encuesta.bin", blob(1, 1_100_000))
+    docx(root / "OneDrive/Universidad/Informe final.docx", TEXT[:5], "2026-05-01T10:00:00Z")
+    docx(root / "OneDrive/Universidad/Informe.docx", TEXT[:3], "2026-01-01T10:00:00Z")
+    docx(root / "Mi unidad/Entregas/transporte.docx", TEXT, "2026-02-01T10:00:00Z")
+    put(root, "OneDrive/Universidad/Notas.docx", (root / "OneDrive/Universidad/Informe.docx").read_bytes()[:300])
     put(root, "OneDrive/Juegos/Moonfletch/Assets/arco.png", blob(8))
     put(root, "OneDrive/Juegos/Moonfletch/ProjectSettings/ProjectVersion.txt", "6000")
     for i in range(6):
@@ -79,8 +85,8 @@ def main() -> None:
             nav = page.locator(".found nav button").all_inner_texts()
             print([n.replace("\n", " ") for n in nav])
             names = [n.split("\n")[0] for n in nav]
-            assert names[:4] == ["Carpetas repetidas", "Copias", "Fotos parecidas", "Se vuelve a crear solo"]
-            assert names[4:] == ["Ya descomprimidos", "Instaladores viejos", "Temporales", "Carpetas vacías"]
+            assert names[:6] == ["Carpetas repetidas", "Copias", "Versiones", "Fotos parecidas", "No abren", "Se vuelve a crear solo"]
+            assert names[6:] == ["Ya descomprimidos", "Instaladores viejos", "Temporales", "Carpetas vacías"]
             page.get_by_role("button", name="Marcar todas las copias").click()
             expect(page.locator(".group .row.out")).to_have_count(1)
             assert "Respaldo 2024" in page.locator(".row.out .at").inner_text()
@@ -91,8 +97,28 @@ def main() -> None:
             page.locator("[data-kind=twins]").click()
             page.get_by_role("button", name="Marcar todas las copias").click()
             shot("copies")
+            page.locator("[data-kind=versions]").click()
+            page.get_by_role("button", name="Marcar lo que no pierde nada").click()
+            expect(page.locator(".group .row.out")).to_have_count(1)
+            assert page.locator(".row.out .at").inner_text().endswith("Universidad/Informe.docx")
+            expect(page.locator(".note.look").last).to_contain_text("de su texto no está")
+            shot("versions")
+            page.locator(".row", has_text="de su texto no está").get_by_role("button", name="Ver qué cambia").click()
+            expect(page.locator("dialog")).to_contain_text("los planos, el presupuesto detallado")
+            shot("compare")
+            page.keyboard.press("Escape")
+            page.locator("[data-kind=damaged]").click()
+            shot("damaged")
             page.locator("[data-kind=photos]").click()
-            page.get_by_role("button", name="Marcar todas las copias").click()
+            page.get_by_role("button", name="Marcar lo que no pierde nada").click()
+            page.get_by_role("button", name="Ver en grande").first.click()
+            for _ in range(100):
+                if page.evaluate("document.querySelector('dialog img').naturalWidth"):
+                    break
+                page.wait_for_timeout(50)
+            shot("large")
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("Escape")
             for _ in range(50):
                 if page.evaluate("[...document.querySelectorAll('.picture img')].every(i => i.naturalWidth)"):
                     break
@@ -120,11 +146,23 @@ def main() -> None:
             assert len([f for f in trashed if f.is_file()]) == len(gone)
             log = [json.loads(x) for x in (work / "data/removed.jsonl").read_text("utf8").splitlines()]
             assert len(log) == len(gone)
+            page.get_by_role("button", name="Deshacer").click()
+            page.wait_for_selector("dialog[open] h2:has-text('en su lugar'), dialog[open] h2:has-text('Volvieron')", timeout=60_000)
+            shot("undone")
+            assert before - {str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()} == set()
+            page.keyboard.press("Escape")
+            page.wait_for_selector(".found", timeout=60_000)
+            for kind in ("folders", "twins", "versions", "photos", "made", "temp", "installer", "unpacked"):
+                page.locator(f"[data-kind={kind}]").click()
+                page.get_by_role("button", name="Marcar todas las copias").or_(page.get_by_role("button", name="Marcar lo que no pierde nada")).or_(page.get_by_role("button", name="Marcar todo")).click()
+            page.get_by_role("button", name="Mandar a la papelera").click()
+            page.get_by_role("button", name="Sí, a la papelera").click()
+            page.wait_for_selector("dialog[open] h2:has-text('Moviste')", timeout=60_000)
             page.get_by_role("button", name="Seguir", exact=True).click()
             page.get_by_role("button", name="Revisar otra vez").click()
             page.wait_for_selector(".found", timeout=60_000)
             expect(page.locator("h1")).to_contain_text("Casi todo está en orden")
-            assert page.locator(".found nav button").count() == 1
+            assert [n.split("\n")[0] for n in page.locator(".found nav button").all_inner_texts()] == ["Versiones", "No abren", "Proyectos repetidos"][:2]
             page.set_viewport_size({"width": 390, "height": 800})
             page.get_by_role("button", name="Cambiar lugares").click()
             shot("phone")

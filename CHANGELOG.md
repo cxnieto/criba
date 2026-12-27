@@ -1,0 +1,17 @@
+# Changes
+
+## 1.1.0
+
+- Opens every file on the computer: compares documents by their text, finds damaged ones, and recognizes the same song, video or `.zip` under other labels.
+- Two versions are enough to point them out, and each one says what it would lose. The difference can be seen before deciding.
+- Photos that were edited, belong to a burst or have a video or negative apart are no longer marked with the rest. A photo in black and white is not the same as the one in color.
+- Undo, a history of what was removed, places that are only looked at, and groups that are not shown again.
+- Before removing something that only looks alike, checks that what stays is still there and did not change.
+- Clearer errors from the clouds, signing in again, and a report without names.
+- A disk that is unplugged halfway is an error, not an empty disk. Folders that could not be opened are said. Long Windows paths work.
+- One copy of the program at a time. It closes by itself when its page does.
+- Thousands of files of the same size no longer slow it down.
+
+## 1.0.0
+
+First version.

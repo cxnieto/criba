@@ -16,14 +16,6 @@ from criba.sources import Entry, Source
 OLD = time.time() - 400 * 86400
 
 
-@pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("CRIBA_HOME", str(tmp_path / "home"))
-    if os.name != "nt":
-        monkeypatch.setattr("send2trash.plat_other.HOMETRASH_B", os.fsencode(tmp_path / "trash"))
-    return tmp_path
-
-
 def put(root: Path, path: str, data: bytes | str = b"", when: float = OLD) -> Path:
     file = root / path
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -173,8 +165,8 @@ def test_junk(tmp_path):
     put(root, "Descargas/setup.exe", blob(1, 2 << 20))
     put(root, "Programas/tool.exe", blob(2, 2 << 20))
     (root / "vacia/otra").mkdir(parents=True)
-    for n in ("Tarea.docx", "Tarea v2.docx", "Tarea final (1).docx"):
-        put(root, f"U/{n}", n * 500)
+    for n in ("Tarea.psd", "Tarea v2.psd"):
+        put(root, f"U/{n}", "8BPS" + n * 500)
     import zipfile
 
     put(root, "libro/uno.txt", "uno")
@@ -188,7 +180,7 @@ def test_junk(tmp_path):
     assert of(scan, "installer") == [["Descargas/setup.exe"]]
     assert of(scan, "unpacked") == [["libro.zip"]]
     assert [g.title for g in scan.groups if g.kind == "empty"] == ["vacia"]
-    assert len(of(scan, "versions")[0]) == 3
+    assert len(of(scan, "versions")[0]) == 2
     remove.empty_folder(place(root), "vacia")
     assert not (root / "vacia").exists()
     with pytest.raises(remove.RefusedError):

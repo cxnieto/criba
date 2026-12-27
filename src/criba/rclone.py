@@ -66,7 +66,7 @@ def _command(*args: str) -> list[str]:
     exe = program()
     if not exe:
         raise CloudError("rclone")
-    return [exe, "--config", str(home() / "rclone.conf"), "--retries", "2", *args]
+    return [exe, "--config", str(home() / "rclone.conf"), "--retries", "3", "--low-level-retries", "10", "--tpslimit", "8", *args]
 
 
 def _flags() -> int:
@@ -83,8 +83,21 @@ def run(*args: str, timeout: float = 120) -> str:
     return done.stdout.decode("utf8")
 
 
+# What the services say, turned into something the page can explain.
+CAUSES = {
+    "expired": r"invalid_grant|token expired|couldn't fetch token|unauthenticated|InvalidAuthenticationToken|expired_access_token|empty token",
+    "limit": r"rateLimitExceeded|userRateLimitExceeded|too_many_requests|too many requests|\b429\b|activityLimitReached",
+    "full": r"storageQuotaExceeded|insufficient_space|quotaLimitReached|\b507\b",
+    "offline": r"no such host|network is unreachable|connection refused|i/o timeout|TLS handshake|dial tcp",
+    "denied": r"insufficientFilePermissions|accessDenied|\b403\b|insufficient permission",
+}
+
+
 def explain(text: str) -> str:
     """The last line of an error, without keys or tokens."""
+    for cause, words in CAUSES.items():
+        if re.search(words, text, re.I):
+            return cause
     lines = [re.sub(r"^\S+ \S+ \w+\s*: ", "", x) for x in text.strip().splitlines() if x.strip()]
     return re.sub(r"(token|secret|key|code)[\"'=: ]+\S+", r"\1 …", lines[-1] if lines else "?", flags=re.I)[:200]
 
@@ -103,6 +116,11 @@ def connect(name: str, service: str, client: tuple[str, str] | None = None) -> N
         forget(name)
         raise
     (home() / "rclone.conf").chmod(0o600)
+
+
+def reconnect(name: str) -> None:
+    """Signs in again to an account whose permission ran out."""
+    run("config", "reconnect", f"{name}:", "--auto-confirm", timeout=300)
 
 
 def forget(name: str) -> None:

@@ -48,6 +48,7 @@ class Source:
     kind: str  # folder or account
     service: str  # drive, onedrive, dropbox, icloud or none
     root: str  # a path, or the name of the rclone remote
+    look_only: bool = False
 
     @property
     def local(self) -> bool:
@@ -57,11 +58,19 @@ class Source:
         full = Path(self.root, *PurePosixPath(path).parts)
         if ".." in PurePosixPath(path).parts or not full.is_relative_to(self.root):
             raise ValueError("path outside its folder")
-        return full
+        return long(full)
 
     @property
     def can_trash(self) -> bool:
         return (self.service == "drive" or fixed(self.root)) if self.local else self.service in rclone.TRASH
+
+
+def long(path: Path) -> Path:
+    """Windows refuses paths of more than 260 letters unless they are written this way."""
+    text = str(path)
+    if sys.platform != "win32" or len(text) < 240 or text.startswith("\\\\?\\"):
+        return path
+    return Path("\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text)
 
 
 def fixed(root: str) -> bool:
@@ -73,11 +82,12 @@ def fixed(root: str) -> bool:
     return ctypes.windll.kernel32.GetDriveTypeW(Path(root).anchor) == 3
 
 
-def walk(source: Source, tick: Callable[[int], None], empty: list[str]) -> Iterator[Entry]:
-    yield from (_folder(source, tick, empty) if source.local else _account(source, tick))
+def walk(source: Source, tick: Callable[[int], None], empty: list[str], closed: list[str] | None = None) -> Iterator[Entry]:
+    """Every file of a place. `closed` gets the folders that could not be opened."""
+    yield from (_folder(source, tick, empty, closed if closed is not None else []) if source.local else _account(source, tick))
 
 
-def _folder(source: Source, tick: Callable[[int], None], empty: list[str]) -> Iterator[Entry]:
+def _folder(source: Source, tick: Callable[[int], None], empty: list[str], closed: list[str]) -> Iterator[Entry]:
     count = 0
     # Google's drive letter does not say which files are only in the cloud, so none is opened without asking.
     streamed = source.service == "drive" and sys.platform == "win32"
@@ -86,8 +96,12 @@ def _folder(source: Source, tick: Callable[[int], None], empty: list[str]) -> It
         nonlocal count
         found = False
         try:
-            items = sorted(os.scandir(folder), key=lambda e: e.name)
+            items = sorted(os.scandir(long(folder)), key=lambda e: e.name)
         except OSError:
+            # A disk that was unplugged halfway looks like an empty one: better to stop than to compare half.
+            if not rel or not Path(source.root).is_dir():
+                raise
+            closed.append(rel[:-1])
             return
         for item in items:
             path = f"{rel}{item.name}"
@@ -100,8 +114,8 @@ def _folder(source: Source, tick: Callable[[int], None], empty: list[str]) -> It
                     continue
                 if item.is_dir(follow_symlinks=False):
                     before = count
-                    yield from visit(Path(item.path), f"{path}/")
-                    found = found or count > before or f"{path}" not in empty
+                    yield from visit(folder / item.name, f"{path}/")
+                    found = found or count > before or path not in empty
                     continue
                 found = True
                 if not stat.S_ISREG(info.st_mode):

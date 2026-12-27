@@ -19,7 +19,8 @@ OLD = time.time() - 400 * 86400
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CRIBA_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr("send2trash.plat_other.HOMETRASH_B", os.fsencode(tmp_path / "trash"))
+    if os.name != "nt":
+        monkeypatch.setattr("send2trash.plat_other.HOMETRASH_B", os.fsencode(tmp_path / "trash"))
     return tmp_path
 
 
@@ -84,7 +85,8 @@ def test_twins_keep_the_good_copy(tmp_path):
     assert of(scan, "twins") == [["Fotos/playa.bin", "Descargas/playa (1).bin"]]
     assert take(scan, "Descargas/playa (1).bin")[0] == ["Descargas/playa (1).bin"]
     assert (root / "Fotos/playa.bin").exists() and not (root / "Descargas/playa (1).bin").exists()
-    assert list((tmp_path / "trash").rglob("playa*"))
+    if os.name != "nt":
+        assert list((tmp_path / "trash").rglob("playa*"))
 
 
 def test_never_all_the_copies(tmp_path):

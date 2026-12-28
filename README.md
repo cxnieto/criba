@@ -14,7 +14,10 @@ Finds repeated files, nearly equal photos and junk across your folders, Google D
 - **The same inside**: a song or a video with other labels or cover, and `.zip` files with the same contents.
 - **Files that do not open**: cut, half saved or empty inside, and whether there is a healthy one with the same name.
 - **What programs make again**: Unity's `Library`, `node_modules`, virtual environments, Rust's `target`.
+- **What takes the space**: a map where each box is as big as what it weighs, with what is left over in red. Go inside any folder.
 - Leftovers of downloads, `.zip` files that are already unpacked, old installers, empty folders, and large files nobody touched in a year.
+
+![The map of a folder, with what is left over in red](docs/space.png)
 
 ## Run it
 

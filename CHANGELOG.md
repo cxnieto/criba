@@ -1,5 +1,9 @@
 # Changes
 
+## 1.3.0
+
+- A map of what takes the space in each folder, with what is left over in red.
+
 ## 1.2.1
 
 - Finds equal files inside one cloud when another cloud has a file of the same size. They were missed before.

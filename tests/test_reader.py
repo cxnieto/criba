@@ -292,6 +292,28 @@ def test_the_page_keeps_its_memory_in_order(home):
     assert "a.bin" not in text and str(home) not in text and "Opened" in text
 
 
+def test_the_map_adds_up_and_goes_inside(home):
+    put(home, "x/fotos/a.bin", blob(1))
+    put(home, "x/fotos/viaje/b.bin", blob(1))
+    put(home, "x/solo.bin", blob(2) * 3)
+    a = app.App()
+    a.add_folder({"path": str(home / "x")})
+    a.start({})
+    while a.scan.step not in ("ready", "failed"):
+        time.sleep(0.02)
+    one, sid = len(blob(1)), a.sources[0].id
+    places = a.space({})
+    assert places["items"] == [[sid, one * 2 + len(blob(2)) * 3, 3, True, one]] and places["extra"] == one
+    top = a.space({"source": sid})
+    assert [i[0] for i in top["items"]] == ["solo.bin", "fotos"] and top["size"] == places["size"]
+    assert top["items"][1][2:] == [2, True, one]
+    inside = a.space({"source": sid, "path": "fotos"})
+    assert {i[0]: i[3] for i in inside["items"]} == {"a.bin": False, "viaje": True}
+    assert a.space({"source": sid, "path": "foto"})["items"] == []
+    with pytest.raises(app.Bad):
+        a.space({"source": "nope"})
+
+
 def test_it_closes_when_nobody_looks(home):
     a = app.App()
     server, _ = app.make(a, 0)

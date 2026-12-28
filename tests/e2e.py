@@ -108,6 +108,19 @@ def main() -> None:
             if SCANS:
                 expect(page.locator("#deeper")).to_contain_text("1 escaneo")
             expect(page.locator("#deeper")).to_contain_text("2 videos")
+            page.get_by_role("button", name="Ver qué ocupa el espacio").click()
+            expect(page.locator(".space .in")).to_have_count(2)
+            page.locator(".space .in").first.click()
+            expect(page.locator(".trail b")).to_have_text("OneDrive")
+            shot("space")
+            boxes = [b.bounding_box() for b in page.locator(".space > *").all()]
+            assert len(boxes) > 3 and all(b["width"] > 1 and b["height"] > 1 for b in boxes)
+            whole = page.locator(".space").bounding_box()
+            assert abs(sum(b["width"] * b["height"] for b in boxes) / (whole["width"] * whole["height"]) - 1) < 0.02
+            assert all(b["x"] + b["width"] <= whole["x"] + whole["width"] + 1 and b["y"] + b["height"] <= whole["y"] + whole["height"] + 1 for b in boxes)
+            page.locator(".trail button").first.click()
+            expect(page.locator(".space .in")).to_have_count(2)
+            page.get_by_role("button", name="Cerrar", exact=True).click()
             page.get_by_role("button", name="Marcar todas las copias").click()
             page.get_by_role("button", name="Mirar a fondo").click()
             shot("deeper")

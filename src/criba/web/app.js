@@ -181,7 +181,7 @@ function results(reload) {
   const canvas = el('canvas', { 'aria-hidden': 'true' })
   const notes = [...Object.entries(result.errors).map(([id, e]) => t.failed(place(id)?.name, t.errors[e] ?? e)), ...(result.info.mirrors ?? []).map(([a, b]) => t.mirror(place(a).name, place(b).name)), ...Object.entries(result.about).filter(([, a]) => a.trashed > 50e6).map(([id, a]) => t.trashFull(place(id).name, size(a.trashed))), result.info.projects > 0 && t.projects(result.info.projects), result.info.opened?.far > 0 && t.far(result.info.opened.far), result.info.closed > 0 && t.closedFolders(result.info.closed), result.info.left > 0 && t.unopened(result.info.left)].filter(Boolean)
   main.replaceChildren(
-    el('section', { class: 'summary' }, el('div', {}, el('h1', {}, save ? el('span', {}, el('b', {}, size(save)), ` ${t.recover}`) : kinds.length ? t.almost : t.clean), el('p', {}, `${t.looked} ${t.files(files)}, ${size(all)}. ${result.info.opened ? t.opened(result.info.opened) : ''}`), el('p', {}, el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('start', { photos: true }); await refresh() }) }, result.info.left > 0 ? t.keepOpening : t.again), ' ', el('button', { class: 'link', type: 'button', onclick: () => { result = null; home() } }, t.back))), canvas),
+    el('section', { class: 'summary' }, el('div', {}, el('h1', {}, save ? el('span', {}, el('b', {}, size(save)), ` ${t.recover}`) : kinds.length ? t.almost : t.clean), el('p', {}, `${t.looked} ${t.files(files)}, ${size(all)}. ${result.info.opened ? t.opened(result.info.opened) : ''}`), el('p', {}, el('button', { class: 'link', type: 'button', onclick: act(async () => { await api('start', { photos: true }); await refresh() }) }, result.info.left > 0 ? t.keepOpening : t.again), ' ', el('button', { class: 'link', type: 'button', onclick: () => { result = null; home() } }, t.back), ' ', el('button', { class: 'link', type: 'button', onclick: act(() => space()) }, t.space))), canvas),
     el('div', { id: 'deeper' }), notes.length > 0 && el('ul', { class: 'notes' }, notes.map(n => el('li', {}, n))) || '',
     el('div', { class: 'found' }, el('nav', {}, kinds.map(({ k, list }) => el('button', { type: 'button', 'data-kind': k, 'aria-current': k === open ? 'true' : undefined, onclick: () => { open = k; limit = 40; results(); $('.list h2').scrollIntoView({ block: 'nearest' }) } }, el('span', {}, t.kinds[k][0]), el('b', {}, k === 'empty' ? String(list.length) : size(list.reduce((a, g) => a + g.size, 0)))))),
       open && el('section', { class: `list ${open}` }, list(kinds.find(x => x.k === open).list))))
@@ -253,6 +253,51 @@ function group(g) {
   return some.length > 1 ? el('li', { class: 'group' }, el('h3', {}, g.title), el('p', { class: 'foot' }, el('span', { class: 'soft' }, g.kind === 'twins' && !g.sure ? t.unsure : t.why[g.why] ?? ''), hush(g)), rows) : el('li', { class: 'group single' }, rows)
 }
 const state_ = p => el('span', { class: 'state', 'data-state': p.join() })
+
+/** Boxes with the area of what they weigh, as square as they can be (Bruls, Huizing and van Wijk, 2000). */
+function boxes(items, w, h) {
+  const all = items.reduce((a, i) => a + i.size, 0), out = []
+  let x = 0, y = 0, left = [w, h], k = 0
+  while (k < items.length) {
+    const short = Math.min(...left)
+    let row = [], sum = 0, worst = Infinity
+    while (k + row.length < items.length) {
+      const area = items[k + row.length].size / all * w * h, next = sum + area
+      const sizes = [...row, area], bad = Math.max(...sizes.map(a => Math.max(short ** 2 * a / next ** 2, next ** 2 / (short ** 2 * a))))
+      if (row.length && bad > worst) break
+      row = sizes; sum = next; worst = bad
+    }
+    const deep = sum / short, across = left[0] >= left[1]
+    let along = 0
+    for (const area of row) {
+      const long = area / deep
+      out.push({ ...items[k++], box: across ? [x, y + along, deep, long] : [x + along, y, long, deep] })
+      along += long
+    }
+    if (across) { x += deep; left = [left[0] - deep, left[1]] } else { y += deep; left = [left[0], left[1] - deep] }
+  }
+  return out
+}
+
+/** Where the space is. Each box is a folder or a file, and the red part is what is left over in it. */
+async function space(source, path = '') {
+  const found = await api('space', { source, path })
+  const steps = path ? path.split('/') : []
+  const crumb = (text, go) => el('button', { class: 'link', type: 'button', onclick: act(go) }, text)
+  const trail = el('p', { class: 'trail' }, source === undefined ? el('b', {}, t.allPlaces) : [crumb(t.allPlaces, () => space()), ...['', ...steps].map((_, k, a) => { const text = k ? steps[k - 1] : place(source).name; return [' / ', k === a.length - 1 ? el('b', {}, text) : crumb(text, () => space(source, steps.slice(0, k).join('/')))] })])
+  const items = found.items.map(([name, bytes, files, inside, extra]) => ({ name, size: bytes, files, inside, extra }))
+  if (found.rest) items.push({ name: t.smaller(found.rest.count), size: found.rest.size, files: 0, inside: false, extra: 0 })
+  const shape = innerWidth < 640 ? [3, 4] : [16, 8]
+  const map = el('div', { class: 'space', style: `aspect-ratio: ${shape[0]} / ${shape[1]}` }, boxes(items, ...shape).map(i => {
+    const [x, y, w, h] = i.box, name = source === undefined ? place(i.name).name : i.name
+    const share = Math.round(i.extra / i.size * 100), tiny = w * h < shape[0] * shape[1] * 0.012 || w < shape[0] * 0.05
+    const says = `${name}: ${size(i.size)}${i.files > 1 ? `, ${t.files(i.files)}` : ''}${share ? `. ${t.surplus(share)}` : ''}`
+    return el(i.inside ? 'button' : 'div', { type: i.inside && 'button', title: says, 'aria-label': i.inside && says, class: `${i.inside ? 'in' : ''} ${tiny ? 'tiny' : ''}`, style: `left: ${x / shape[0] * 100}%; top: ${y / shape[1] * 100}%; width: ${w / shape[0] * 100}%; height: ${h / shape[1] * 100}%; --extra: ${share}%`, onclick: i.inside && act(() => (source === undefined ? space(i.name) : space(source, [...steps, i.name].join('/')))) }, !tiny && [el('b', {}, name), el('small', {}, size(i.size))])
+  }))
+  dialog.className = 'wide'
+  show(t.space, trail, items.length ? map : el('p', { class: 'soft' }, t.emptyHere), el('p', { class: 'soft' }, `${size(found.size)}. ${t.spaceNote}`))
+  dialog.querySelector('.space button')?.focus({ preventScroll: true })
+}
 
 /** The same photos, large and one after another in the same spot, so that the eye catches what changes. */
 function large(g, i) {

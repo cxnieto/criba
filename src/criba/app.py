@@ -33,8 +33,11 @@ from criba.workers import Readers
 WEB = Path(__file__).parent / "web"
 
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 STEPS = ("list", "read", "open", "think")
+# What the map paints as surplus: copies and what programs make again. Large or old files are only a matter to look at.
+LEFT_OVER = {"twins", "folders", "inside", "made", "unpacked", "installer", "temp", "zero"}
+SHOWN = 48
 
 
 class Bad(Exception):
@@ -235,6 +238,34 @@ class App:
         return {
             "later": {k: len(v) for k, v in s.later().items()}, "groups": [asdict(g) for g in s.groups], "info": s.info, "sizes": sizes, "about": s.about, "errors": s.errors,
             "entries": {i: [s.entries[i].source, s.entries[i].path, s.entries[i].size, written.get(i, s.entries[i].mtime), s.entries[i].cloud_only, s.entries[i].mine and can[s.entries[i].source]] for i in used},
+        }
+
+    def space(self, body: dict) -> dict:
+        """What takes the space inside a folder, and how much of it is left over. Without a source, the places."""
+        s = self._ready()
+        sid, folder = body.get("source"), (body.get("path") or "").strip("/")
+        if sid is not None and sid not in s.sources:
+            _bad("unknown")
+        extra = {i for g in s.groups if g.kind in LEFT_OVER for i in g.entries if i != g.keep and i not in g.careful and i not in (g.sets[0] if g.sets else ())}
+        start = f"{folder}/" if folder else ""
+        found: dict[str, list] = {}
+        for e in s.entries.values():
+            if sid is None:
+                name, inside = e.source, True
+            elif e.source == sid and e.path.startswith(start):
+                name, _, rest = e.path[len(start):].partition("/")
+                inside = bool(rest)
+            else:
+                continue
+            row = found.setdefault(name, [name, 0, 0, inside, 0])
+            row[1] += e.size
+            row[2] += 1
+            row[4] += e.size if e.id in extra else 0
+        rows = sorted((r for r in found.values() if r[1]), key=lambda r: (-r[1], r[0]))
+        rest = rows[SHOWN:]
+        return {
+            "size": sum(r[1] for r in rows), "extra": sum(r[4] for r in rows), "items": rows[:SHOWN],
+            "rest": {"count": len(rest), "size": sum(r[1] for r in rest)} if rest else None,
         }
 
     @staticmethod
@@ -465,7 +496,7 @@ def _bad(why: str) -> None:
 def make(app: App, port: int) -> tuple[ThreadingHTTPServer, str]:
     key = secrets.token_urlsafe(24)
     actions = {name: getattr(app, name) for name in ("state", "add_folder", "add_account", "drop", "set_main", "start", "stop", "result", "take", "show",
-                                                       "enough", "deeper", "look_only", "reconnect", "ping", "hush", "unhush", "compare", "history", "restore", "report")}
+                                                       "enough", "deeper", "look_only", "reconnect", "ping", "hush", "unhush", "compare", "history", "restore", "report", "space")}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Criba"

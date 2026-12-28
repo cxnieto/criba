@@ -167,7 +167,12 @@ def _one(entry: Entry, source: Source, others: Iterable[Entry], repeated: bool, 
     if source.local:
         send2trash(str(Path(source.root, entry.path)))
     else:
-        rclone.trash(source.root, source.service, entry.path)
+        try:
+            rclone.trash(source.root, source.service, entry.path)
+        except rclone.CloudError:
+            # The service may have done it and only its answer was lost.
+            if now(entry, source) is not None:
+                raise
 
 
 def empty_folder(source: Source, folder: str) -> None:

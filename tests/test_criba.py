@@ -209,6 +209,22 @@ def test_clouds_that_do_not_speak_alike():
     assert sure and {e.id for e in group} == {1, 2, 4}
 
 
+def test_copies_in_a_cloud_next_to_another_that_speaks_differently():
+    def e(source, name, kind, value, i):
+        return Entry(source, name, 100, 1, {kind: value}, id=i)
+
+    # Found by a simulation: the size of a Drive file hid two equal files of OneDrive.
+    found = twins([e("d", "a.jpg", "md5", "m", 1), e("o", "x.jpg", "quickxor", "q", 2), e("o", "y.jpg", "quickxor", "q", 3)])
+    assert [([x.id for x in g], sure) for g, sure in found] == [([2, 3], True)]
+    # The same name in two clouds joins what each one has already proven.
+    found = twins([e("d", "a.jpg", "md5", "m", 1), e("o", "a.jpg", "quickxor", "q", 2), e("o", "y.jpg", "quickxor", "q", 3), e("d", "a (1).jpg", "md5", "n", 4)])
+    assert len(found) == 1 and {2, 3} < {x.id for x in found[0][0]} and not found[0][1]
+    # Thousands of different files with the same name and size stay quick.
+    start = time.perf_counter()
+    assert twins([e("d", "index.html", "md5", str(i), i) for i in range(20000)]) == []
+    assert time.perf_counter() - start < 5
+
+
 @pytest.fixture
 def cloud(tmp_path):
     """Two accounts made of folders, seen through the real rclone."""
@@ -242,6 +258,23 @@ def test_accounts(cloud, monkeypatch):
     # They look the same by name and size. Only the ones that are the same can go.
     assert take(scan, "Camara/a.jpg", "Camara/engaño.jpg") == (["Camara/a.jpg"], ["not_equal"])
     assert (root / "o/Camara/engaño.jpg").exists() and not (root / "o/Camara/a.jpg").exists()
+
+
+def test_the_answer_of_the_cloud_is_lost(cloud, monkeypatch):
+    root, drive, _ = cloud
+    for name in ("a.bin", "b.bin", "c.bin"):
+        put(root / "d", name, blob(1))
+    monkeypatch.setattr(rclone, "SAFE", {})
+    scan = run(drive)
+
+    def trash(remote, service, path):
+        if path == "b.bin":
+            (root / "d" / path).unlink()
+        raise rclone.CloudError("offline")
+
+    monkeypatch.setattr(rclone, "trash", trash)
+    # One is already in the trash and the other one is still there.
+    assert take(scan, "b.bin", "c.bin") == (["b.bin"], ["error: offline"])
 
 
 def test_same_cloud_twice(cloud):

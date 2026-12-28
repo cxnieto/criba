@@ -1,5 +1,10 @@
 # Changes
 
+## 1.2.1
+
+- Finds equal files inside one cloud when another cloud has a file of the same size. They were missed before.
+- If a cloud moves a file to its trash but its answer is lost, it is listed as removed and not as kept.
+
 ## 1.2.0
 
 - Twice as fast the first time, and more on computers with more processors.

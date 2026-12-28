@@ -58,44 +58,50 @@ def twins(entries: Iterable[Entry]) -> list[tuple[list[Entry], bool]]:
     for same in by_size.values():
         if len(same) < 2:
             continue
-        classes: list[list[Entry]] = []
-        # The ones with more fingerprints go first: a local file joins two clouds that do not speak alike.
-        rest: list[Entry] = []
         seen: set[tuple[int, int]] = set()
-        # Thousands of files can weigh the same. While all of them have this fingerprint, looking it up is enough.
-        by_sha: dict[str, list[Entry]] = {}
+        # A fingerprint leads to its class. A local file has all of them, so it joins two clouds that do not speak alike.
+        homes: dict[tuple[str, str], list[Entry]] = {}
+        classes: list[list[Entry]] = []
         for e in sorted(same, key=lambda e: -len(e.hashes)):
             if e.ref:
                 if e.ref in seen:
                     continue
                 seen.add(e.ref)
-            sha = e.hashes.get("sha256")
-            if sha and len(by_sha) == len(classes):
-                if sha in by_sha:
-                    by_sha[sha].append(e)
-                else:
-                    classes.append([e])
-                    by_sha[sha] = classes[-1]
-                continue
-            home = next((c for c in classes if any(equal(e, x) for x in c)), None)
-            if home is not None:
-                home.append(e)
-            elif e.hashes and not any(equal(e, x) is None for c in classes for x in c):
-                classes.append([e])
-            else:
-                rest.append(e)
-        loose: dict[str, list[Entry]] = defaultdict(list)
-        for e in rest:
-            loose[alike_name(e.name)].append(e)
-        for name, some in loose.items():
-            home = next((c for c in classes if any(alike_name(x.name) == name for x in c)), None)
-            group = [*(home or []), *some]
-            if home is not None:
-                classes = [c for c in classes if c is not home]
-            if len(group) > 1:
-                out.append((group, False))
-        out += [(c, True) for c in classes if len(c) > 1]
+            marks = [(kind, value) for kind, value in e.hashes.items() if value]
+            home = next((homes[m] for m in marks if m in homes), None)
+            if home is None:
+                home = []
+                classes.append(home)
+            home.append(e)
+            for m in marks:
+                homes.setdefault(m, home)
+        out += _by_name(classes)
     return out
+
+
+def _by_name(classes: list[list[Entry]]) -> list[tuple[list[Entry], bool]]:
+    """Two clouds with no fingerprint in common can still have the same file. The name says which ones to read later."""
+    joined: list[tuple[list[Entry], bool]] = []
+    # For each name, the groups by the kinds of fingerprint that they already have. Only the ones with none in common join.
+    waiting: dict[str, dict[frozenset[str], list[int]]] = defaultdict(lambda: defaultdict(list))
+    for c in classes:
+        kinds, names = frozenset(k for e in c for k, v in e.hashes.items() if v), {alike_name(e.name) for e in c}
+        spot = next((spots.pop() for n in names for k, spots in waiting[n].items() if spots and not k & kinds), None)
+        if spot is None:
+            spot = len(joined)
+            joined.append((list(c), True))
+        else:
+            before = joined[spot][0]
+            kinds |= {k for e in before for k, v in e.hashes.items() if v}
+            names |= {alike_name(e.name) for e in before}
+            for n in names:
+                for spots in waiting[n].values():
+                    if spot in spots:
+                        spots.remove(spot)
+            joined[spot] = ([*before, *c], False)
+        for n in names:
+            waiting[n][kinds].append(spot)
+    return [(some, sure) for some, sure in joined if len(some) > 1]
 
 
 COPY = re.compile(r"\(\d+\)|\bcopia\b|\bcopy\b|- copy|\bcopia de\b", re.I)

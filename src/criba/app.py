@@ -33,7 +33,7 @@ from criba.workers import Readers
 WEB = Path(__file__).parent / "web"
 
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 STEPS = ("list", "read", "open", "think")
 
 

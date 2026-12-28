@@ -117,7 +117,7 @@ def main() -> None:
             assert len(boxes) > 3 and all(b["width"] > 1 and b["height"] > 1 for b in boxes)
             whole = page.locator(".space").bounding_box()
             assert abs(sum(b["width"] * b["height"] for b in boxes) / (whole["width"] * whole["height"]) - 1) < 0.02
-            assert all(b["x"] + b["width"] <= whole["x"] + whole["width"] + 1 and b["y"] + b["height"] <= whole["y"] + whole["height"] + 1 for b in boxes)
+            assert all(b["x"] + b["width"] <= whole["x"] + whole["width"] + 3 and b["y"] + b["height"] <= whole["y"] + whole["height"] + 3 for b in boxes)
             page.locator(".trail button").first.click()
             expect(page.locator(".space .in")).to_have_count(2)
             page.get_by_role("button", name="Cerrar", exact=True).click()

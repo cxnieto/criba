@@ -285,8 +285,11 @@ async function space(source, path = '') {
   const steps = path ? path.split('/') : []
   const crumb = (text, go) => el('button', { class: 'link', type: 'button', onclick: act(go) }, text)
   const trail = el('p', { class: 'trail' }, source === undefined ? el('b', {}, t.allPlaces) : [crumb(t.allPlaces, () => space()), ...['', ...steps].map((_, k, a) => { const text = k ? steps[k - 1] : place(source).name; return [' / ', k === a.length - 1 ? el('b', {}, text) : crumb(text, () => space(source, steps.slice(0, k).join('/')))] })])
-  const items = found.items.map(([name, bytes, files, inside, extra]) => ({ name, size: bytes, files, inside, extra }))
-  if (found.rest) items.push({ name: t.smaller(found.rest.count), size: found.rest.size, files: 0, inside: false, extra: 0 })
+  const all = found.items.map(([name, bytes, files, inside, extra]) => ({ name, size: bytes, files, inside, extra }))
+  // A box too thin to see goes with the rest, which gets at least that much.
+  const least = found.size * 0.002, items = all.filter(i => i.size >= least), thin = all.filter(i => i.size < least)
+  const few = thin.length + (found.rest?.count ?? 0)
+  if (few) items.push({ name: t.smaller(few), size: Math.max(least, thin.reduce((a, i) => a + i.size, found.rest?.size ?? 0)), files: 0, inside: false, extra: 0 })
   const shape = innerWidth < 640 ? [3, 4] : [16, 8]
   const map = el('div', { class: 'space', style: `aspect-ratio: ${shape[0]} / ${shape[1]}` }, boxes(items, ...shape).map(i => {
     const [x, y, w, h] = i.box, name = source === undefined ? place(i.name).name : i.name
